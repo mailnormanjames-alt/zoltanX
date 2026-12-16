@@ -1,0 +1,18 @@
+# ZOLTAN site registry. One [[site]] block per domain family.
+# Family members are tried in order on DNS or Cloudflare failure.
+# The TLD that served is logged on every asset.
+
+[[site]]
+name = "fsiblog"
+family = ["fsiblog.dog", "fsiblog.com"]
+platform = "wp_tube"
+content_type = "video"
+listing = "/page/{n}/"
+card_sel = "article.loop-video, div.video-item"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a[href]"
+pagination = "a.next, a[rel=next]"
+spoiler_sel = ""
+thumb_rule = "none"
+requires_webview = false
+enabled = true

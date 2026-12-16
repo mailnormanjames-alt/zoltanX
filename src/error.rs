@@ -12,4 +12,7 @@ pub enum ZError {
 
     #[error("migration: {0}")]
     Migration(String),
+
+    #[error("registry: {0}")]
+    Registry(String),
 }

@@ -1,5 +1,6 @@
 mod db;
 mod error;
+mod registry;
 
 use tauri::Manager;
 
@@ -9,6 +10,8 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             db::init(&data_dir)?;
+            let registry_path = registry::ensure_in(&data_dir)?;
+            let _sites = registry::load(&registry_path)?;
             Ok(())
         })
         .run(tauri::generate_context!())
