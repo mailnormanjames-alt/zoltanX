@@ -195,6 +195,24 @@ function applyPoster(thumb, placeholder, url) {
   img.src = url;
 }
 
+// A poster that turns out to be rejected (non-image bytes, bad size) is
+// badged on the spot and stays in the grid.
+async function onPosterUpdated() {
+  const { listen } = window.__TAURI__.event;
+  await listen("poster-updated", (event) => {
+    const { asset_id, state, reason } = event.payload || {};
+    for (const post of posts) {
+      if (post.asset_id === asset_id) {
+        post.state = state;
+        post.reason = reason;
+      }
+    }
+    // Rebuild the visible window so the badge shows.
+    rangeStart = rangeEnd = -1;
+    render();
+  });
+}
+
 // ---- wiring ----
 grid.addEventListener("scroll", () => render(), { passive: true });
 window.addEventListener("resize", () => layout());
@@ -206,6 +224,7 @@ async function loadPostsOnly() {
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
+  await onPosterUpdated();
   await loadSites();
   await refreshPosts();
 });
