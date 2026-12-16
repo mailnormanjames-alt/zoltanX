@@ -1,0 +1,18 @@
+Read PROJECT.md and BUILD.md in full before writing anything. Then work BUILD.md
+top to bottom, one step per commit, in the exact numbered order. Do not skip,
+merge, or reorder steps. Do not start a step until the previous check passes.
+
+Rules that are never negotiable:
+- Never read img.src. Use data-src, data-orig-file, or href.
+- No network call on the UI thread.
+- No download code before the .part writer exists.
+- One concurrent request per host, 250 ms delay, always.
+- Rejected cards stay visible and badged, never removed.
+- Every step ends with its check, reported to me before the next step.
+
+Stop conditions — halt and tell me if any occur: img.src in the capture path,
+network on the UI thread, a download without .part, a removed rejected card, a
+second concurrent request to the same host.
+
+When a step's spec is silent, ask. Do not invent a schema, a selector, or a host
+API. Start at step 0.1.
