@@ -12,10 +12,19 @@ Last updated: 2026-12-16
   Phase 8 (hardening), Phase 9 (packaging and README).
 - Worktree: only `Read.txt` modified (on purpose) after the Phase 4 commit.
 
+## Demo
+
+- `demo/zoltan-ui-demo.html`: single-file UI/UX demo with mock data (no network). Shows the
+  three panes (Browse grid with virtual rows and reject badges, Post pane with player mock,
+  formats and inline images, Downloads queue with progress, pause, resume, cancel, and failure
+  reasons), crawl progress line, elapsed timer, filter badge toggle and Esc cancel.
+  JavaScript syntax checked with Node; not opened in a browser yet.
+
 ## Commits (newest first)
 
 | Commit | Step |
 | --- | --- |
+| `52f686b` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
 | `56cfc2a` | 3.1-3.5 resolve: post parse, embed detect, host matcher, yt-dlp wrapper, cache |
 | `f1b6958` | 2.4 crawl progress line, elapsed timer, Esc cancel |

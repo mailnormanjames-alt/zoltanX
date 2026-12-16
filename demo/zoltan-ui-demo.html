@@ -1,0 +1,1114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZOLTAN — UI demo (mock data)</title>
+    <style>
+      :root {
+        --bg: #0f0f14;
+        --panel: #16161d;
+        --panel2: #1b1b24;
+        --card: #1e1e28;
+        --line: #2a2a36;
+        --text: #ececf2;
+        --muted: #9898a8;
+        --accent: #e0567a;
+        --accent2: #7b6cff;
+        --ok: #3ecf8e;
+        --warn: #f0b429;
+        --bad: #ff5d5d;
+        --radius: 8px;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+        overflow: hidden;
+      }
+      #app { display: flex; flex-direction: column; height: 100%; }
+
+      /* top bar */
+      .topbar {
+        display: flex; align-items: center; gap: 10px;
+        padding: 10px 14px; background: var(--panel);
+        border-bottom: 1px solid var(--line); flex: none;
+      }
+      .brand { font-weight: 800; letter-spacing: 3px; color: var(--accent); }
+      .tabs { display: flex; gap: 4px; margin-left: 12px; }
+      .tab {
+        background: transparent; border: 1px solid transparent; color: var(--muted);
+        padding: 5px 12px; border-radius: 6px; cursor: pointer; font: inherit;
+      }
+      .tab:hover { color: var(--text); }
+      .tab.active { background: var(--card); border-color: var(--line); color: var(--text); }
+      .tab .count {
+        display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px;
+        border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px;
+        text-align: center;
+      }
+      .spacer { flex: 1; }
+      select, button {
+        background: var(--card); color: var(--text); border: 1px solid var(--line);
+        border-radius: 6px; padding: 5px 10px; font: inherit;
+      }
+      button { cursor: pointer; }
+      button:hover { border-color: var(--accent); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      button.primary:hover { filter: brightness(1.08); }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.small { padding: 2px 8px; font-size: 11px; }
+      button.danger:hover { border-color: var(--bad); color: var(--bad); }
+      .toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); user-select: none; cursor: pointer; }
+
+      /* status bar */
+      .statusbar {
+        display: flex; align-items: center; gap: 16px; padding: 4px 14px;
+        background: #121218; border-bottom: 1px solid var(--line);
+        color: var(--muted); font-size: 12px; flex: none; min-height: 26px;
+      }
+      .statusbar .page { color: var(--text); font-variant-numeric: tabular-nums; }
+      .statusbar .elapsed { font-variant-numeric: tabular-nums; }
+      .statusbar .msg { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+      .pane { flex: 1; min-height: 0; display: none; flex-direction: column; }
+      .pane.active { display: flex; }
+
+      /* browse */
+      .browse-bar {
+        display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+        border-bottom: 1px solid var(--line); background: var(--panel2); flex: none;
+      }
+      .browse-bar .hint { color: var(--muted); font-size: 12px; }
+      .grid { position: relative; flex: 1; overflow-y: auto; padding: 10px 14px; outline: none; }
+      .grid-inner { position: relative; width: 100%; }
+      .row { position: absolute; left: 0; right: 0; display: flex; gap: 12px; }
+      .card {
+        width: 230px; flex: none; background: var(--card); border: 1px solid var(--line);
+        border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column;
+        cursor: pointer; transition: border-color 0.12s, transform 0.12s;
+      }
+      .card:hover { border-color: var(--accent2); transform: translateY(-1px); }
+      .card.rejected { border-color: rgba(255, 93, 93, 0.5); }
+      .thumb {
+        position: relative; width: 100%; height: 130px; overflow: hidden;
+        display: flex; align-items: center; justify-content: center;
+        color: rgba(255, 255, 255, 0.75); font-weight: 700; letter-spacing: 1px;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+      }
+      .thumb .ph-sub { position: absolute; bottom: 6px; left: 8px; font-size: 10px; font-weight: 400; opacity: 0.8; }
+      .duration-badge {
+        position: absolute; right: 6px; bottom: 6px; background: rgba(0, 0, 0, 0.78);
+        color: #fff; padding: 1px 5px; border-radius: 4px; font-size: 11px;
+      }
+      .reject-badge {
+        position: absolute; left: 6px; top: 6px; right: 6px;
+        background: rgba(255, 93, 93, 0.95); color: #1a0a0a; font-weight: 700;
+        font-size: 10px; padding: 2px 5px; border-radius: 4px; text-transform: uppercase;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .tag {
+        position: absolute; left: 6px; top: 6px; background: rgba(0, 0, 0, 0.72);
+        color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 4px;
+      }
+      .card-body { padding: 7px 9px 9px; display: flex; flex-direction: column; gap: 5px; }
+      .card-title {
+        font-size: 12px; line-height: 1.3; height: 31px; overflow: hidden;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      }
+      .meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; min-height: 14px; }
+      .empty { padding: 48px 20px; color: var(--muted); text-align: center; }
+      .empty b { display: block; color: var(--text); margin-bottom: 6px; font-size: 14px; }
+
+      /* post */
+      .post-wrap { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; }
+      .post-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 18px; max-width: 1280px; margin: 0 auto; }
+      .post-title { font-size: 18px; font-weight: 700; margin: 0 0 6px; }
+      .post-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+      .post-meta a { color: var(--accent2); text-decoration: none; word-break: break-all; }
+      .player {
+        position: relative; background: #06060a; border: 1px solid var(--line); border-radius: var(--radius);
+        aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; overflow: hidden;
+      }
+      .player .screen {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        color: rgba(255, 255, 255, 0.7); font-weight: 700; letter-spacing: 1px;
+        background: linear-gradient(135deg, #2a1638, #12233d 55%, #3a1a2a);
+      }
+      .player .play {
+        position: relative; z-index: 1; width: 62px; height: 62px; border-radius: 50%;
+        background: rgba(224, 86, 122, 0.92); color: #fff; font-size: 24px; border: none;
+        display: flex; align-items: center; justify-content: center; padding-left: 5px;
+      }
+      .player .play:hover { filter: brightness(1.1); }
+      .player .label { position: absolute; left: 10px; top: 8px; font-size: 11px; color: rgba(255, 255, 255, 0.65); }
+      .player-controls { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+      .seek { flex: 1; height: 4px; background: var(--line); border-radius: 4px; overflow: hidden; cursor: pointer; }
+      .seek > i { display: block; height: 100%; width: 35%; background: var(--accent); }
+      .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+      .panel h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+      .panel + .panel { margin-top: 12px; }
+      .formats { display: flex; flex-direction: column; gap: 6px; }
+      .format {
+        display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line);
+        border-radius: 6px; background: var(--card); cursor: pointer;
+      }
+      .format.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(224, 86, 122, 0.4) inset; }
+      .format .name { font-weight: 600; }
+      .format .size { margin-left: auto; color: var(--muted); font-size: 12px; }
+      .format .src { color: var(--muted); font-size: 11px; }
+      .download-row { display: flex; gap: 8px; margin-top: 10px; }
+      .inline { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .inline .img {
+        position: relative; aspect-ratio: 4 / 3; border-radius: 6px; border: 1px solid var(--line);
+        display: flex; align-items: flex-end; padding: 5px; font-size: 10px; color: rgba(255, 255, 255, 0.8);
+        overflow: hidden; cursor: pointer;
+      }
+      .inline .img span { position: relative; z-index: 1; }
+      .inline .img.rejected { border-color: var(--bad); }
+      .inline .img .reject-badge { top: 4px; left: 4px; right: 4px; }
+      .mini-note { color: var(--muted); font-size: 11px; margin-top: 6px; }
+      .code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #b9b9ff; word-break: break-all; }
+
+      /* downloads */
+      .dl-wrap { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px; }
+      .dl-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+      .dl-head h2 { margin: 0; font-size: 15px; }
+      .dl-head .note { color: var(--muted); font-size: 12px; }
+      .dl-list { display: flex; flex-direction: column; gap: 8px; max-width: 1100px; }
+      .dl {
+        display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+        background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
+      }
+      .dl .mini {
+        width: 74px; height: 44px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+        font-size: 10px; color: rgba(255, 255, 255, 0.8); font-weight: 700;
+      }
+      .dl .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dl .sub { color: var(--muted); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dl .bar { height: 5px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 6px; }
+      .dl .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.25s; }
+      .dl .bar.done > i { background: var(--ok); }
+      .dl .bar.failed > i { background: var(--bad); }
+      .dl .actions { display: flex; gap: 6px; align-items: center; }
+      .pill { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+      .pill.queued { background: #3a3a4a; color: #c9c9d8; }
+      .pill.active { background: rgba(224, 86, 122, 0.2); color: #ff8fab; }
+      .pill.paused { background: rgba(240, 180, 41, 0.18); color: var(--warn); }
+      .pill.done { background: rgba(62, 207, 142, 0.16); color: var(--ok); }
+      .pill.failed, .pill.rejected { background: rgba(255, 93, 93, 0.16); color: var(--bad); }
+      .reason { color: var(--warn); font-size: 11px; margin-top: 3px; }
+      .reason.bad { color: var(--bad); }
+
+      /* toast */
+      #toast {
+        position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px);
+        background: #262633; border: 1px solid var(--line); color: var(--text);
+        padding: 8px 14px; border-radius: 8px; font-size: 12px; opacity: 0;
+        transition: opacity 0.2s, transform 0.2s; pointer-events: none; z-index: 50;
+      }
+      #toast.show { opacity: 1; transform: translateX(-50%); }
+      kbd {
+        background: var(--card); border: 1px solid var(--line); border-bottom-width: 2px;
+        border-radius: 4px; padding: 0 5px; font: 11px ui-monospace, Consolas, monospace;
+      }
+      @media (max-width: 900px) {
+        .post-grid { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <main id="app">
+      <header class="topbar">
+        <span class="brand">ZOLTAN</span>
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-pane="browse" role="tab">Browse</button>
+          <button class="tab" data-pane="post" role="tab">Post</button>
+          <button class="tab" data-pane="downloads" role="tab">
+            Downloads <span class="count" id="dl-count">0</span>
+          </button>
+        </nav>
+        <span class="spacer"></span>
+        <select id="site" title="Site">
+          <option value="fsiblog">fsiblog</option>
+          <option value="dropmms">dropmms</option>
+          <option value="ipsforum">ipsforum (needs webview)</option>
+        </select>
+        <button id="crawl-btn" class="primary" type="button">Crawl listings</button>
+      </header>
+
+      <div class="statusbar">
+        <span class="page" id="page-info">Page 0 · 0 items</span>
+        <span class="elapsed" id="elapsed">0:00</span>
+        <label class="toggle" title="Show or hide reject badges. Rejected cards always stay in the grid.">
+          <input type="checkbox" id="filter-toggle" checked /> Filter badges
+        </label>
+        <span class="msg" id="status">Demo with mock data. No network.</span>
+      </div>
+
+      <!-- BROWSE -->
+      <section class="pane active" id="pane-browse">
+        <div class="browse-bar">
+          <span class="hint">Click a card to open the Post pane.</span>
+          <span class="spacer"></span>
+          <span class="hint">Esc cancels a crawl.</span>
+          <button class="small" id="add-rejected" type="button">Add sample rejected card</button>
+        </div>
+        <div class="grid" id="grid" tabindex="0"></div>
+      </section>
+
+      <!-- POST -->
+      <section class="pane" id="pane-post">
+        <div class="post-wrap" id="post-body"></div>
+      </section>
+
+      <!-- DOWNLOADS -->
+      <section class="pane" id="pane-downloads">
+        <div class="dl-wrap">
+          <div class="dl-head">
+            <h2>Queue</h2>
+            <span class="note">2 active max · 1 per host · pause, resume or cancel any item</span>
+            <span class="spacer"></span>
+            <button class="small" id="add-queued" type="button">Add queued sample</button>
+          </div>
+          <div class="dl-list" id="dl-list"></div>
+        </div>
+      </section>
+    </main>
+    <div id="toast"></div>
+
+    <script>
+      "use strict";
+
+      // ---------- mock helpers ----------
+      const rand = (() => {
+        let s = 42;
+        return () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 0xffffffff;
+        };
+      })();
+      const palettes = [
+        ["#3b1d4f", "#1c2a4f", "#4a1f2d"],
+        ["#12283f", "#2b1a45", "#3f2020"],
+        ["#1f3b2f", "#172a44", "#44203a"],
+        ["#3a2230", "#1a1d3d", "#2d3a1f"],
+        ["#402a12", "#1c1f45", "#3a1638"],
+      ];
+      const fakeWords = [
+        "Desi Bhabhi", "Mallu Girl", "Tamil Wife", "Office Pair", "Village Aunty",
+        "Punjabi Girl", "Delhi Couple", "Hot Neighbor", "College Duo", "Late Night",
+      ];
+      function gradient(seed) {
+        const p = palettes[Math.abs(seed) % palettes.length];
+        return `linear-gradient(135deg, ${p[0]}, ${p[1]} 55%, ${p[2]})`;
+      }
+      function fmtDur(sec) {
+        const m = Math.floor(sec / 60);
+        const s = String(sec % 60).padStart(2, "0");
+        return `${m}:${s}`;
+      }
+      function fmtSize(bytes) {
+        if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB";
+        if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+        if (bytes >= 1024) return (bytes / 1024).toFixed(0) + " KiB";
+        return bytes + " B";
+      }
+      function fmtCount(n) {
+        if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+        if (n >= 1000) return (n / 1000).toFixed(1) + "K";
+        return String(n);
+      }
+      function fmtElapsed(ms) {
+        const t = Math.max(0, Math.floor(ms / 1000));
+        return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+      }
+      function toast(text) {
+        const el = document.getElementById("toast");
+        el.textContent = text;
+        el.classList.add("show");
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+      }
+      function setStatus(text) {
+        document.getElementById("status").textContent = text;
+      }
+
+      // ---------- state ----------
+      const state = {
+        posts: [],
+        hiddenFilterBadges: false,
+        activePane: "browse",
+        currentPost: null,
+        selectedFormat: 0,
+        crawling: false,
+        crawlTimer: null,
+        elapsedTimer: null,
+        crawlStart: 0,
+        crawlPage: 0,
+        crawlPageTarget: 10,
+        cancelFlag: false,
+        nextPostId: 1,
+      };
+      const SITES = {
+        fsiblog: { label: "fsiblog", host: "fsiblog.dog", content: "video" },
+        dropmms: { label: "dropmms", host: "dropmms.com", content: "video" },
+        ipsforum: { label: "ipsforum", host: "forum.example", content: "gallery" },
+      };
+
+      function makePost(opts = {}) {
+        const id = opts.id || state.nextPostId++;
+        const word = fakeWords[Math.abs(id * 7 + 3) % fakeWords.length];
+        const title = opts.title || `${word} Clip ${100 + id} — ${fakeWords[(id * 3) % fakeWords.length]} Video`;
+        const duration = opts.duration != null ? opts.duration : 120 + Math.floor(rand() * 900);
+        const views = opts.views != null ? opts.views : Math.floor(rand() * 90000);
+        const rejected = opts.rejected || null;
+        return {
+          id,
+          site: opts.site || "fsiblog",
+          title,
+          url: `https://fsiblog.dog/${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}/`,
+          duration,
+          views,
+          seed: id * 13 + 5,
+          state: rejected ? "rejected" : "eligible",
+          reason: rejected || null,
+          embedHost: opts.embedHost || (id % 3 === 0 ? "streamtape" : id % 3 === 1 ? "doodstream" : "dropmms direct mp4"),
+          embedUrl: opts.embedUrl || "https://dood.watch/e/demo" + id,
+          formats: opts.formats || [
+            { id: "http-1080", label: "1080p mp4", size: 180 * 1024 * 1024, src: "yt-dlp · doodstream" },
+            { id: "http-720", label: "720p mp4", size: 92 * 1024 * 1024, src: "yt-dlp · doodstream" },
+            { id: "http-480", label: "480p mp4", size: 41 * 1024 * 1024, src: "yt-dlp · doodstream" },
+          ],
+          inline: opts.inline || [
+            { seed: id * 3 + 1, label: "gallery 1", rejected: null },
+            { seed: id * 3 + 2, label: "gallery 2", rejected: null },
+            { seed: id * 3 + 9, label: "gallery 3", rejected: "site logo" },
+          ],
+        };
+      }
+
+      // seed a small first page so the grid is not empty
+      (function seed() {
+        for (let i = 0; i < 24; i++) {
+          state.posts.push(makePost({ site: "fsiblog" }));
+        }
+        state.posts[3].state = "rejected";
+        state.posts[3].reason = "site logo";
+        state.posts[11].state = "rejected";
+        state.posts[11].reason = "too small";
+      })();
+
+      // ---------- tabs ----------
+      const tabs = [...document.querySelectorAll(".tab")];
+      function showPane(name) {
+        state.activePane = name;
+        for (const t of tabs) t.classList.toggle("active", t.dataset.pane === name);
+        for (const p of document.querySelectorAll(".pane")) {
+          p.classList.toggle("active", p.id === "pane-" + name);
+        }
+        if (name === "browse") renderBrowse();
+        if (name === "post") renderPost();
+        if (name === "downloads") renderDownloads();
+      }
+      for (const t of tabs) {
+        t.addEventListener("click", () => showPane(t.dataset.pane));
+      }
+
+      // ---------- browse: virtualized grid ----------
+      const CARD_W = 230;
+      const GAP = 12;
+      const ROW_H = 204;
+      const OVERSCAN = 2;
+      const grid = document.getElementById("grid");
+      let inner = null;
+      let cols = 1;
+      let rangeStart = -1;
+      let rangeEnd = -1;
+
+      function visiblePosts() {
+        // Rejected cards stay in the grid always; the filter toggle only
+        // hides their badge text.
+        return state.posts;
+      }
+
+      function updateDlCount() {
+        document.getElementById("dl-count").textContent = String(downloads.length);
+      }
+
+      function layoutGrid() {
+        cols = Math.max(1, Math.floor((grid.clientWidth - 28 + GAP) / (CARD_W + GAP)));
+        if (!inner) {
+          inner = document.createElement("div");
+          inner.className = "grid-inner";
+          grid.appendChild(inner);
+        }
+        const list = visiblePosts();
+        if (list.length === 0) {
+          inner.style.height = "120px";
+          inner.innerHTML = '<div class="empty"><b>No posts yet</b>Click Crawl listings to fill the grid.</div>';
+          rangeStart = rangeEnd = -1;
+          return;
+        }
+        const rows = Math.ceil(list.length / cols);
+        inner.style.height = `${rows * ROW_H}px`;
+        rangeStart = rangeEnd = -1;
+        renderBrowseWindow();
+      }
+
+      function renderBrowseWindow() {
+        const list = visiblePosts();
+        if (!inner || list.length === 0) return;
+        const rows = Math.ceil(list.length / cols);
+        const scrollTop = grid.scrollTop;
+        const viewH = grid.clientHeight || 500;
+        const start = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
+        const end = Math.min(rows, Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN);
+        if (start === rangeStart && end === rangeEnd) return;
+        rangeStart = start;
+        rangeEnd = end;
+
+        const frag = document.createDocumentFragment();
+        for (let r = start; r < end; r++) {
+          const rowEl = document.createElement("div");
+          rowEl.className = "row";
+          rowEl.style.top = `${r * ROW_H}px`;
+          rowEl.style.height = `${ROW_H - 8}px`;
+          for (let c = 0; c < cols; c++) {
+            const idx = r * cols + c;
+            if (idx >= list.length) break;
+            rowEl.appendChild(buildCard(list[idx]));
+          }
+          frag.appendChild(rowEl);
+        }
+        inner.innerHTML = "";
+        inner.appendChild(frag);
+      }
+
+      function buildCard(post) {
+        const card = document.createElement("article");
+        card.className = "card" + (post.state === "rejected" ? " rejected" : "");
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.title = "Open post";
+        const thumb = document.createElement("div");
+        thumb.className = "thumb";
+        thumb.style.background = gradient(post.seed);
+        thumb.append(document.createTextNode(post.site.toUpperCase()));
+
+        const sub = document.createElement("span");
+        sub.className = "ph-sub";
+        sub.textContent = "poster (mock)";
+        thumb.appendChild(sub);
+
+        if (post.duration != null) {
+          const dur = document.createElement("span");
+          dur.className = "duration-badge";
+          dur.textContent = fmtDur(post.duration);
+          thumb.appendChild(dur);
+        }
+        if (post.state === "rejected" && !state.hiddenFilterBadges) {
+          const badge = document.createElement("div");
+          badge.className = "reject-badge";
+          badge.textContent = `REJECTED: ${post.reason || "filtered"}`;
+          thumb.appendChild(badge);
+        } else if (post.state === "eligible") {
+          const tag = document.createElement("span");
+          tag.className = "tag";
+          tag.textContent = post.embedHost.split(" ")[0];
+          thumb.appendChild(tag);
+        }
+        card.appendChild(thumb);
+
+        const body = document.createElement("div");
+        body.className = "card-body";
+        const title = document.createElement("div");
+        title.className = "card-title";
+        title.textContent = post.title;
+        body.appendChild(title);
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const views = document.createElement("span");
+        views.textContent = `${fmtCount(post.views)} views`;
+        const site = document.createElement("span");
+        site.textContent = post.site;
+        meta.append(views, site);
+        body.appendChild(meta);
+        card.appendChild(body);
+
+        const open = () => openPost(post);
+        card.addEventListener("click", open);
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            open();
+          }
+        });
+        return card;
+      }
+
+      grid.addEventListener("scroll", () => renderBrowseWindow(), { passive: true });
+      window.addEventListener("resize", () => {
+        if (state.activePane === "browse") layoutGrid();
+      });
+      document.getElementById("filter-toggle").addEventListener("change", (e) => {
+        state.hiddenFilterBadges = !e.target.checked;
+        layoutGrid();
+      });
+      document.getElementById("add-rejected").addEventListener("click", () => {
+        const reasons = ["avatar", "spacer gif", "ad ratio", "data uri", "svg", "site logo"];
+        const p = makePost({
+          title: `Sample rejected card ${state.nextPostId} — ${reasons[state.nextPostId % reasons.length]}`,
+        });
+        p.state = "rejected";
+        p.reason = reasons[state.nextPostId % reasons.length];
+        state.posts.unshift(p);
+        layoutGrid();
+        toast(`Added rejected card: ${p.reason}. It stays visible and badged.`);
+      });
+
+      function renderBrowse() {
+        layoutGrid();
+      }
+
+      // ---------- crawl simulation ----------
+      const crawlBtn = document.getElementById("crawl-btn");
+      const pageInfo = document.getElementById("page-info");
+      const elapsedEl = document.getElementById("elapsed");
+
+      function setPageInfo(page, items) {
+        pageInfo.textContent = `Page ${page} · ${items} items`;
+      }
+
+      function addCrawlPage(page) {
+        const site = document.getElementById("site").value;
+        const count = 18;
+        for (let i = 0; i < count; i++) {
+          const p = makePost({ site });
+          // a few repeats across pages, like the live site: they are dropped
+          if (i < 3 && state.posts.length > count) {
+            const dup = state.posts[state.posts.length - count];
+            p.title = dup.title;
+            p.url = dup.url;
+            p.id = dup.id;
+            continue;
+          }
+          state.posts.push(p);
+        }
+        state.crawlPage = page;
+        setPageInfo(page, count);
+        updateDlCount();
+        if (state.activePane === "browse") layoutGrid();
+      }
+
+      function startCrawl() {
+        if (state.crawling) return;
+        state.crawling = true;
+        state.cancelFlag = false;
+        state.crawlPage = 0;
+        state.crawlStart = Date.now();
+        state.crawlPageTarget = 8 + Math.floor(rand() * 4);
+        crawlBtn.disabled = true;
+        crawlBtn.textContent = "Crawling…";
+        setPageInfo(0, 0);
+        setStatus(`crawling ${document.getElementById("site").value}…`);
+        clearInterval(state.elapsedTimer);
+        state.elapsedTimer = setInterval(() => {
+          elapsedEl.textContent = fmtElapsed(Date.now() - state.crawlStart);
+        }, 250);
+        tickCrawl();
+      }
+
+      function tickCrawl() {
+        if (!state.crawling) return;
+        if (state.cancelFlag) {
+          finishCrawl("cancelled by Esc · no rows lost");
+          return;
+        }
+        if (state.crawlPage >= state.crawlPageTarget) {
+          finishCrawl(`done · ${state.crawlPage} pages · ${state.posts.length} items`);
+          return;
+        }
+        addCrawlPage(state.crawlPage + 1);
+        setStatus(`fetching page ${state.crawlPage + 1} (250 ms per host, mock)…`);
+        state.crawlTimer = setTimeout(tickCrawl, 420);
+      }
+
+      function finishCrawl(message) {
+        state.crawling = false;
+        clearTimeout(state.crawlTimer);
+        clearInterval(state.elapsedTimer);
+        elapsedEl.textContent = fmtElapsed(Date.now() - state.crawlStart);
+        crawlBtn.disabled = false;
+        crawlBtn.textContent = "Crawl listings";
+        setStatus(message);
+        if (message.startsWith("cancelled")) toast("Crawl cancelled. No partial rows removed.");
+      }
+
+      crawlBtn.addEventListener("click", startCrawl);
+
+      // Esc cancels crawl. Also closes nothing else in the demo.
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (state.crawling) {
+            state.cancelFlag = true;
+            setStatus("cancelling crawl…");
+          } else if (state.activePane === "post" && state.currentPost) {
+            setStatus("Esc would kill the resolver and clean .part during a download.");
+          }
+        }
+      });
+
+      // ---------- post pane ----------
+      function openPost(post) {
+        state.currentPost = post;
+        state.selectedFormat = 0;
+        showPane("post");
+      }
+
+      function renderPost() {
+        const el = document.getElementById("post-body");
+        const post = state.currentPost;
+        if (!post) {
+          el.innerHTML =
+            '<div class="empty"><b>No post open</b>Pick a card in Browse to open the Post pane.</div>';
+          return;
+        }
+        const site = SITES[post.site] || { host: "site" };
+        const rejected = post.state === "rejected";
+        const formatsHtml = post.formats
+          .map(
+            (f, i) => `
+          <div class="format ${i === state.selectedFormat ? "selected" : ""}" data-format="${i}" role="radio" aria-checked="${i === state.selectedFormat}" tabindex="0">
+            <span class="name">${f.label}</span>
+            <span class="src">${f.src}</span>
+            <span class="size">${fmtSize(f.size)}</span>
+          </div>`
+          )
+          .join("");
+        const inlineHtml = post.inline
+          .map(
+            (img, i) => `
+          <div class="img ${img.rejected ? "rejected" : ""}" style="background:${gradient(img.seed)}" data-inline="${i}" title="${img.label}">
+            <span>${img.label}</span>
+            ${img.rejected ? `<div class="reject-badge">${state.hiddenFilterBadges ? "" : "REJECTED: " + img.rejected}</div>` : ""}
+          </div>`
+          )
+          .join("");
+
+        el.innerHTML = `
+          <div class="post-grid">
+            <div>
+              <h1 class="post-title">${escapeHtml(post.title)}</h1>
+              <div class="post-meta">
+                <span>${post.site} · ${site.host}</span>
+                <span>${fmtDur(post.duration)}</span>
+                <span>${fmtCount(post.views)} views</span>
+                <span>embed: ${escapeHtml(post.embedHost)}</span>
+                <a href="#" onclick="return false">${escapeHtml(post.url)}</a>
+              </div>
+              <div class="player">
+                <span class="label">player (mock) — direct URL from resolve cache</span>
+                <div class="screen" style="background:${gradient(post.seed)}"></div>
+                <button class="play" id="play-btn" type="button" title="Play (mock)">▶</button>
+              </div>
+              <div class="player-controls">
+                <button class="small" id="player-toggle" type="button">Play</button>
+                <div class="seek" id="seek"><i id="seek-fill" style="width:0%"></i></div>
+                <span id="player-time">0:00 / ${fmtDur(post.duration)}</span>
+              </div>
+              ${
+                rejected
+                  ? `<div class="panel" style="margin-top:12px;border-color:rgba(255,93,93,.5)">
+                      <h3>Poster filtered</h3>
+                      <div class="reason bad">REJECTED: ${escapeHtml(post.reason || "filtered")} — card stays visible and badged.</div>
+                    </div>`
+                  : ""
+              }
+              <div class="panel" style="margin-top:12px">
+                <h3>Inline images</h3>
+                <div class="inline">${inlineHtml}</div>
+                <div class="mini-note">Only data-src, data-orig-file and href are used. img.src is never read. Rejected images keep their badge.</div>
+              </div>
+            </div>
+            <div>
+              <div class="panel">
+                <h3>Formats</h3>
+                <div class="formats" role="radiogroup">${formatsHtml}</div>
+                <div class="download-row">
+                  <button class="primary" id="download-btn" type="button">Download</button>
+                  <button id="resolve-again" type="button" title="Drop cached direct URL and resolve again (mock)">Re-resolve</button>
+                </div>
+                <div class="mini-note" id="dl-note">Resolve cached for 10 min in memory. A CDN 403 drops it once.</div>
+              </div>
+              <div class="panel">
+                <h3>Resolve info</h3>
+                <div class="code" style="margin-bottom:6px">${escapeHtml(post.embedUrl)}</div>
+                <div class="mini-note">Host kind: <b>${escapeHtml(hostKind(post.embedHost))}</b> · yt-dlp --dump-json --no-playlist --referer &lt;post&gt;<br />Direct .mp4 skips yt-dlp. Cache TTL 600 s. Never saved across restarts.</div>
+              </div>
+              <div class="panel">
+                <h3>Failure states (demo)</h3>
+                <div class="download-row" style="flex-wrap:wrap">
+                  <button class="small" data-fail="cf">Cloudflare</button>
+                  <button class="small" data-fail="selector">selector drift</button>
+                  <button class="small" data-fail="403">signed URL 403</button>
+                  <button class="small" data-fail="space">insufficient space</button>
+                  <button class="small" data-fail="truncated">truncated</button>
+                  <button class="small" data-fail="outdated">extractor outdated</button>
+                </div>
+                <div class="mini-note">Shows the message and the rule from the failure table.</div>
+              </div>
+            </div>
+          </div>`;
+
+        // format selection
+        el.querySelectorAll(".format").forEach((f) => {
+          const pick = () => {
+            state.selectedFormat = Number(f.dataset.format);
+            renderPost();
+          };
+          f.addEventListener("click", pick);
+          f.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              pick();
+            }
+          });
+        });
+        // player mock
+        let playing = false;
+        let pos = 0;
+        let playTimer = null;
+        const fill = el.querySelector("#seek-fill");
+        const timeEl = el.querySelector("#player-time");
+        const toggleBtn = el.querySelector("#player-toggle");
+        const playBtn = el.querySelector("#play-btn");
+        function paintPlayer() {
+          if (!fill || !timeEl) return;
+          const pct = Math.min(100, (pos / post.duration) * 100);
+          fill.style.width = pct + "%";
+          timeEl.textContent = `${fmtDur(Math.floor(pos))} / ${fmtDur(post.duration)}`;
+        }
+        function setPlaying(next) {
+          playing = next;
+          if (toggleBtn) toggleBtn.textContent = playing ? "Pause" : "Play";
+          if (playBtn) playBtn.textContent = playing ? "❚❚" : "▶";
+          clearInterval(playTimer);
+          if (playing) {
+            playTimer = setInterval(() => {
+              if (!el.isConnected) return clearInterval(playTimer);
+              pos += 2;
+              if (pos >= post.duration) {
+                pos = post.duration;
+                setPlaying(false);
+              }
+              paintPlayer();
+            }, 250);
+          }
+        }
+        if (toggleBtn) toggleBtn.addEventListener("click", () => setPlaying(!playing));
+        if (playBtn) playBtn.addEventListener("click", () => setPlaying(!playing));
+        const seek = el.querySelector("#seek");
+        if (seek) {
+          seek.addEventListener("click", (e) => {
+            const r = seek.getBoundingClientRect();
+            pos = Math.max(0, Math.min(post.duration, ((e.clientX - r.left) / r.width) * post.duration));
+            paintPlayer();
+          });
+        }
+        paintPlayer();
+
+        // download
+        const dlBtn = el.querySelector("#download-btn");
+        if (dlBtn) {
+          dlBtn.addEventListener("click", () => {
+            startDownload(post, post.formats[state.selectedFormat]);
+            showPane("downloads");
+          });
+        }
+        const again = el.querySelector("#resolve-again");
+        if (again) {
+          again.addEventListener("click", () => {
+            const note = el.querySelector("#dl-note");
+            note.textContent = "Cache dropped. Next open resolves again (mock: direct URL refreshed).";
+            setStatus("cache dropped for this post");
+            toast("Re-resolved post. Cache stores the new URL for 10 min.");
+          });
+        }
+        el.querySelectorAll("[data-fail]").forEach((b) => {
+          b.addEventListener("click", () => demoFailure(b.dataset.fail));
+        });
+      }
+
+      function hostKind(name) {
+        const n = name.toLowerCase();
+        if (n.includes("dood")) return "doodstream (yt-dlp)";
+        if (n.includes("streamtape")) return "streamtape (yt-dlp)";
+        if (n.includes("mixdrop")) return "mixdrop (yt-dlp)";
+        if (n.includes("filemoon")) return "filemoon (yt-dlp)";
+        if (n.includes("voe")) return "voe (yt-dlp)";
+        if (n.includes("direct")) return "direct mp4 (no yt-dlp)";
+        return "generic (yt-dlp)";
+      }
+
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+        })[c]);
+      }
+
+      // ---------- downloads ----------
+      const downloads = [];
+      let nextDownloadId = 1;
+
+      function startDownload(post, format) {
+        const item = {
+          id: nextDownloadId++,
+          postId: post.id,
+          title: post.title,
+          seed: post.seed,
+          format: format.label,
+          host: hostKind(post.embedHost),
+          path: `C:\\Users\\you\\Downloads\\ZOLTAN\\${post.title.slice(0, 28).replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.mp4`,
+          state: "queued",
+          bytesDone: 0,
+          bytesTotal: format.size,
+          reason: null,
+          speed: null,
+          timer: null,
+        };
+        downloads.unshift(item);
+        updateDlCount();
+        queueTick();
+        return item;
+      }
+
+      // 2 active max, 1 per host.
+      function queueTick() {
+        let active = downloads.filter((d) => d.state === "active").length;
+        const activeHosts = new Set(downloads.filter((d) => d.state === "active").map((d) => d.host));
+        for (const d of downloads) {
+          if (active >= 2) break;
+          if (d.state === "queued" && !activeHosts.has(d.host)) {
+            activate(d);
+            active++;
+            activeHosts.add(d.host);
+          }
+        }
+      }
+
+      function activate(d) {
+        d.state = "active";
+        d.reason = null;
+        clearInterval(d.timer);
+        d.timer = setInterval(() => {
+          if (d.state !== "active") return clearInterval(d.timer);
+          const step = Math.max(1, Math.floor(d.bytesTotal / 40 + Math.random() * (d.bytesTotal / 60)));
+          d.bytesDone = Math.min(d.bytesTotal, d.bytesDone + step);
+          d.speed = (3 + Math.random() * 8).toFixed(1) + " MiB/s";
+          if (d.bytesDone >= d.bytesTotal) {
+            // most finish done; one in five pretends to fail verify
+            if (Math.random() < 0.2) {
+              d.state = "failed";
+              d.reason = "failed: truncated (duration check off by > 2 s, .part deleted)";
+              clearInterval(d.timer);
+            } else {
+              d.state = "done";
+              d.path = d.path.replace(/\.part$/, "");
+              clearInterval(d.timer);
+            }
+          }
+          paintDownloads();
+          if (d.state !== "active") queueTick();
+        }, 300);
+        paintDownloads();
+      }
+
+      function pauseDownload(d) {
+        if (d.state === "active") {
+          d.state = "paused";
+          clearInterval(d.timer);
+          paintDownloads();
+          queueTick();
+        }
+      }
+      function resumeDownload(d) {
+        if (d.state === "paused" || d.state === "failed" || d.state === "rejected") {
+          d.state = "queued";
+          d.reason = null;
+          if (d.state === "queued" && d.bytesDone >= d.bytesTotal) d.bytesDone = 0;
+          paintDownloads();
+          queueTick();
+        }
+      }
+      function cancelDownload(d) {
+        if (d.state === "done") return;
+        d.state = "failed";
+        d.reason = "cancelled · .part deleted";
+        clearInterval(d.timer);
+        paintDownloads();
+        queueTick();
+      }
+      function removeDownload(d) {
+        clearInterval(d.timer);
+        const i = downloads.indexOf(d);
+        if (i >= 0) downloads.splice(i, 1);
+        paintDownloads();
+        updateDlCount();
+        queueTick();
+      }
+
+      function paintDownloads() {
+        const list = document.getElementById("dl-list");
+        if (downloads.length === 0) {
+          list.innerHTML =
+            '<div class="empty"><b>Queue is empty</b>Open a post in Browse, pick a format and press Download.</div>';
+          return;
+        }
+        list.innerHTML = "";
+        for (const d of downloads) {
+          const row = document.createElement("div");
+          row.className = "dl";
+          const pct = d.bytesTotal ? Math.min(100, Math.round((d.bytesDone / d.bytesTotal) * 100)) : 0;
+          const mini = document.createElement("div");
+          mini.className = "mini";
+          mini.style.background = gradient(d.seed);
+          mini.textContent = d.format.split(" ")[0];
+          row.appendChild(mini);
+
+          const main = document.createElement("div");
+          const name = document.createElement("div");
+          name.className = "name";
+          name.textContent = d.title;
+          main.appendChild(name);
+          const sub = document.createElement("div");
+          sub.className = "sub";
+          sub.textContent = `${d.format} · ${d.host} · ${fmtSize(d.bytesDone)} / ${fmtSize(d.bytesTotal)}${d.speed ? " · " + d.speed : ""}`;
+          main.appendChild(sub);
+          const bar = document.createElement("div");
+          bar.className = "bar" + (d.state === "done" ? " done" : d.state === "failed" || d.state === "rejected" ? " failed" : "");
+          const fill = document.createElement("i");
+          fill.style.width = (d.state === "done" ? 100 : pct) + "%";
+          bar.appendChild(fill);
+          main.appendChild(bar);
+          if (d.reason) {
+            const reason = document.createElement("div");
+            reason.className = "reason" + (d.state === "failed" || d.state === "rejected" ? " bad" : "");
+            reason.textContent = d.reason;
+            main.appendChild(reason);
+          }
+          const path = document.createElement("div");
+          path.className = "sub code";
+          path.textContent = d.path + (d.state === "active" || d.state === "paused" || d.state === "queued" ? ".part" : "");
+          main.appendChild(path);
+          row.appendChild(main);
+
+          const actions = document.createElement("div");
+          actions.className = "actions";
+          const pill = document.createElement("span");
+          pill.className = "pill " + d.state;
+          pill.textContent = d.state;
+          actions.appendChild(pill);
+          if (d.state === "active") {
+            actions.append(
+              mkBtn("Pause", () => pauseDownload(d), "small"),
+              mkBtn("Cancel", () => cancelDownload(d), "small danger")
+            );
+          } else if (d.state === "paused") {
+            actions.append(
+              mkBtn("Resume", () => resumeDownload(d), "small"),
+              mkBtn("Cancel", () => cancelDownload(d), "small danger")
+            );
+          } else if (d.state === "queued") {
+            actions.append(mkBtn("Cancel", () => cancelDownload(d), "small danger"));
+          } else if (d.state === "failed" || d.state === "rejected") {
+            actions.append(
+              mkBtn("Retry", () => resumeDownload(d), "small"),
+              mkBtn("Remove", () => removeDownload(d), "small danger")
+            );
+          } else {
+            actions.append(mkBtn("Remove", () => removeDownload(d), "small"));
+          }
+          row.appendChild(actions);
+          list.appendChild(row);
+        }
+      }
+
+      function mkBtn(label, fn, cls) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = cls || "";
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        return b;
+      }
+
+      function renderDownloads() {
+        paintDownloads();
+      }
+
+      // failure demos
+      function demoFailure(kind) {
+        const map = {
+          cf: { state: "failed", reason: "blocked by Cloudflare — offer retry, do not return zero" },
+          selector: { state: "failed", reason: "selector drift — logged from known site, crawl keeps going" },
+          "403": { state: "failed", reason: "signed URL 403 — re-resolved once, now expired" },
+          space: { state: "paused", reason: "insufficient space — queue paused (need size × 1.2)" },
+          truncated: { state: "failed", reason: "failed: truncated — duration off by > 2 s, .part deleted" },
+          outdated: { state: "failed", reason: "extractor outdated — offer yt-dlp update" },
+        };
+        const m = map[kind];
+        if (!m) return;
+        const post = state.currentPost;
+        const item = {
+          id: nextDownloadId++,
+          postId: post ? post.id : 0,
+          title: (post ? post.title : "Sample post") + " — demo failure",
+          seed: post ? post.seed : 7,
+          format: "720p mp4",
+          host: "doodstream (yt-dlp)",
+          path: "C:\\Users\\you\\Downloads\\ZOLTAN\\demo-failure.mp4",
+          state: m.state,
+          bytesDone: 12 * 1024 * 1024,
+          bytesTotal: 92 * 1024 * 1024,
+          reason: m.reason,
+          speed: null,
+          timer: null,
+        };
+        downloads.unshift(item);
+        updateDlCount();
+        showPane("downloads");
+        toast(m.reason);
+      }
+
+      document.getElementById("add-queued").addEventListener("click", () => {
+        const post = makePost({});
+        const f = post.formats[2];
+        startDownload(post, f);
+        toast("Added queued sample download. 2 active max, 1 per host.");
+      });
+
+      // ---------- boot ----------
+      document.getElementById("site").addEventListener("change", (e) => {
+        const s = e.target.value;
+        setStatus(`site switched to ${s}${s === "ipsforum" ? " (requires webview capture)" : ""}`);
+        if (state.activePane === "browse") layoutGrid();
+      });
+
+      updateDlCount();
+      setPageInfo(0, state.posts.length);
+      layoutGrid();
+      // expose a couple of helpers for quick console poking
+      window.ZOLTAN_DEMO = {
+        state,
+        downloads,
+        startCrawl,
+        startDownload: (post, fmt) => startDownload(post || makePost({}), fmt || makePost({}).formats[1]),
+        demoFailure,
+        openPost,
+      };
+    </script>
+  </body>
+</html>
