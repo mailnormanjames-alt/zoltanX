@@ -14,6 +14,59 @@ pub struct Card {
     pub post_url: String,
     pub poster_url: Option<String>,
     pub title: Option<String>,
+    pub duration: Option<i64>,
+    pub views: Option<i64>,
+}
+
+/// Parse `MM:SS` or `HH:MM:SS` into seconds.
+pub fn parse_duration(text: &str) -> Option<i64> {
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let nums: Vec<i64> = parts.iter().map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    Some(match nums.as_slice() {
+        [m, s] => m * 60 + s,
+        [h, m, s] => h * 3600 + m * 60 + s,
+        _ => return None,
+    })
+}
+
+/// Parse a view count such as `0`, `1,234`, `1.2K`, `3M`.
+pub fn parse_count(text: &str) -> Option<i64> {
+    let t = text.trim().replace(',', "");
+    let digits: String = t
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let n: f64 = digits.parse().ok()?;
+    let mult = match t.chars().last() {
+        Some('K') | Some('k') => 1_000.0,
+        Some('M') | Some('m') => 1_000_000.0,
+        _ => 1.0,
+    };
+    Some((n * mult).round() as i64)
+}
+
+/// Read duration and views from common card classes (no registry keys exist
+/// for them in the registry schema).
+fn card_meta(card: &scraper::ElementRef<'_>) -> (Option<i64>, Option<i64>) {
+    let duration = [".duration", "[class*=duration]"]
+        .iter()
+        .find_map(|s| {
+            let sel = Selector::parse(s).ok()?;
+            card.select(&sel)
+                .find_map(|el| parse_duration(&el.text().collect::<String>()))
+        });
+    let views = [".views", "[class*=views]"]
+        .iter()
+        .find_map(|s| {
+            let sel = Selector::parse(s).ok()?;
+            card.select(&sel)
+                .find_map(|el| parse_count(&el.text().collect::<String>()))
+        });
+    (duration, views)
 }
 
 /// Compile a comma-separated selector list into separate selectors.
@@ -118,10 +171,13 @@ pub fn parse_cards(html: &str, base_url: &str, site: &Site) -> Result<Vec<Card>>
                 }
             }
 
+            let (duration, views) = card_meta(&card);
             cards.push(Card {
                 post_url,
                 poster_url,
                 title,
+                duration,
+                views,
             });
         }
     }
@@ -138,13 +194,19 @@ pub fn store_cards(conn: &Connection, site_id: i64, cards: &[Card]) -> Result<us
             site_id,
             &card.post_url,
             card.title.as_deref(),
+            card.duration,
+            card.views,
         )?
         else {
             continue;
         };
         inserted += 1;
         if let Some(poster) = &card.poster_url {
-            crate::db::posts::insert_asset(conn, post_id, "poster", poster)?;
+            let (state, reason) = match crate::capture::filter::check_url(poster) {
+                None => ("eligible", None),
+                Some(r) => ("rejected", Some(r)),
+            };
+            crate::db::posts::insert_asset(conn, post_id, "poster", poster, state, reason)?;
         }
     }
     Ok(inserted)
@@ -184,6 +246,8 @@ mod tests {
 
         assert_eq!(cards[0].post_url, "https://fsiblog.dog/one-post/");
         assert_eq!(cards[0].title.as_deref(), Some("One Post"));
+        assert_eq!(cards[0].duration, Some(307));
+        assert_eq!(cards[0].views, None);
         // No data-src on this card, so the poster comes from data-main-thumb,
         // never from img src.
         assert_eq!(

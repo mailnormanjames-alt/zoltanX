@@ -42,10 +42,13 @@ pub fn insert_post(
     site_id: i64,
     url: &str,
     title: Option<&str>,
+    duration: Option<i64>,
+    views: Option<i64>,
 ) -> Result<Option<i64>> {
     let changed = conn.execute(
-        "INSERT OR IGNORE INTO posts (site_id, url, title) VALUES (?1, ?2, ?3)",
-        params![site_id, url, title],
+        "INSERT OR IGNORE INTO posts (site_id, url, title, duration, views)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![site_id, url, title, duration, views],
     )?;
     if changed == 0 {
         return Ok(None);
@@ -53,10 +56,18 @@ pub fn insert_post(
     Ok(Some(conn.last_insert_rowid()))
 }
 
-pub fn insert_asset(conn: &Connection, post_id: i64, kind: &str, source_url: &str) -> Result<i64> {
+pub fn insert_asset(
+    conn: &Connection,
+    post_id: i64,
+    kind: &str,
+    source_url: &str,
+    state: &str,
+    reason: Option<&str>,
+) -> Result<i64> {
     conn.execute(
-        "INSERT INTO assets (post_id, kind, source_url) VALUES (?1, ?2, ?3)",
-        params![post_id, kind, source_url],
+        "INSERT INTO assets (post_id, kind, source_url, state, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![post_id, kind, source_url, state, reason],
     )?;
     Ok(conn.last_insert_rowid())
 }

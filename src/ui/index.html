@@ -8,6 +8,16 @@
     <script type="module" src="/main.js" defer></script>
   </head>
   <body>
-    <main id="app"></main>
+    <main id="app">
+      <header class="topbar">
+        <span class="brand">ZOLTAN</span>
+        <select id="site-select" title="Site"></select>
+        <button id="crawl-btn" type="button">Crawl listings</button>
+        <span id="status" class="status"></span>
+      </header>
+      <section id="browse-pane" class="pane">
+        <div id="grid" class="grid" tabindex="0"></div>
+      </section>
+    </main>
   </body>
 </html>

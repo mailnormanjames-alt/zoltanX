@@ -1,14 +1,166 @@
 :root {
-  font-family: system-ui, Arial, sans-serif;
-  font-size: 16px;
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-  font-synthesis: none;
-  -webkit-font-smoothing: antialiased;
+  --bg: #101014;
+  --panel: #17171d;
+  --card: #1e1e26;
+  --line: #2a2a34;
+  --text: #ececf1;
+  --muted: #9a9aa8;
+  --accent: #e0567a;
+  --bad: #ff5d5d;
+}
+
+* {
+  box-sizing: border-box;
 }
 
 html,
-body {
-  margin: 0;
+body,
+#app {
   height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.35 "Segoe UI", system-ui, sans-serif;
+  overflow: hidden;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--accent);
+}
+
+select,
+button {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.status {
+  color: var(--muted);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.grid {
+  position: relative;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 10px;
+  outline: none;
+}
+
+.grid-inner {
+  position: relative;
+  width: 100%;
+}
+
+.row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  gap: 12px;
+}
+
+.card {
+  width: 220px;
+  flex: none;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.thumb {
+  position: relative;
+  width: 100%;
+  height: 124px;
+  background: #0c0c10;
+  overflow: hidden;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.thumb .placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #4c4c5a;
+  font-size: 11px;
+}
+
+.card-body {
+  padding: 6px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+.card-title {
+  font-size: 12px;
+  line-height: 1.3;
+  height: 31px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.empty {
+  padding: 40px;
+  color: var(--muted);
+  text-align: center;
 }

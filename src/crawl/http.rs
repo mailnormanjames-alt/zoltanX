@@ -79,12 +79,20 @@ impl HostPacer {
     }
 }
 
-/// One fetched page.
+/// One fetched page as text.
 #[derive(Debug, Clone)]
 pub struct Response {
     pub status: u16,
     pub url: String,
     pub body: String,
+}
+
+/// One fetched resource as bytes.
+#[derive(Debug, Clone)]
+pub struct BytesResponse {
+    pub status: u16,
+    pub url: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct Http {
@@ -117,9 +125,9 @@ impl Http {
         self.jar.clone()
     }
 
-    /// GET a URL as text. Holds the host permit and a global permit until the
-    /// body is read, so one host never has two requests in flight.
-    pub async fn get(&self, url: &str, referer: Option<&str>) -> Result<Response> {
+    /// GET any URL. Holds the host permit and a global permit until the body
+    /// is read, so one host never has two requests in flight.
+    async fn fetch_raw(&self, url: &str, referer: Option<&str>) -> Result<(u16, String, Vec<u8>)> {
         let parsed = Url::parse(url).map_err(|e| ZError::Http(format!("url {url}: {e}")))?;
         let host = parsed
             .host_str()
@@ -144,15 +152,29 @@ impl Http {
             .map_err(|e| ZError::Http(format!("get {url}: {e}")))?;
         let status = resp.status().as_u16();
         let final_url = resp.url().to_string();
-        let body = resp
-            .text()
+        let bytes = resp
+            .bytes()
             .await
-            .map_err(|e| ZError::Http(format!("body {url}: {e}")))?;
+            .map_err(|e| ZError::Http(format!("body {url}: {e}")))?
+            .to_vec();
+        Ok((status, final_url, bytes))
+    }
+
+    /// GET a URL as text.
+    pub async fn get(&self, url: &str, referer: Option<&str>) -> Result<Response> {
+        let (status, url, bytes) = self.fetch_raw(url, referer).await?;
         Ok(Response {
             status,
-            url: final_url,
-            body,
+            url,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
         })
+    }
+
+    /// GET a URL as bytes (posters and later media).
+    #[allow(dead_code)] // used by the poster command (Phase 2)
+    pub async fn get_bytes(&self, url: &str, referer: Option<&str>) -> Result<BytesResponse> {
+        let (status, url, bytes) = self.fetch_raw(url, referer).await?;
+        Ok(BytesResponse { status, url, bytes })
     }
 }
 

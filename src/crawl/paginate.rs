@@ -1,9 +1,11 @@
 //! Listing pagination (step 1.4): follow the registry next control or the
 //! `/page/{n}/` template, and stop on the guard limits.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use reqwest::Url;
+use serde::Serialize;
 use rusqlite::Connection;
 use scraper::Html;
 
@@ -22,6 +24,17 @@ pub enum StopReason {
     MaxAssets,
     MissingNext,
     ZeroYieldLoop,
+    Cancelled,
+}
+
+/// Progress sent to the UI after each parsed page.
+#[derive(Debug, Clone, Serialize)]
+pub struct PageProgress {
+    pub site: String,
+    pub page: usize,
+    pub fresh: usize,
+    pub new_posts: usize,
+    pub assets: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +93,8 @@ pub async fn crawl_site(
     conn: &Mutex<Connection>,
     site: &Site,
     max_pages: usize,
+    cancel: Option<&AtomicBool>,
+    on_page: Option<&(dyn Fn(PageProgress) + Send + Sync)>,
 ) -> Result<CrawlOutcome> {
     let site_id = {
         let c = conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,6 +111,14 @@ pub async fn crawl_site(
     let mut dedup = crate::crawl::Dedup::new();
 
     loop {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Ok(CrawlOutcome {
+                pages: page_no,
+                new_posts,
+                assets,
+                stop: StopReason::Cancelled,
+            });
+        }
         if page_no >= max_pages {
             return Ok(CrawlOutcome {
                 pages: page_no,
@@ -160,6 +183,15 @@ pub async fn crawl_site(
             assets,
             "page parsed"
         );
+        if let Some(cb) = on_page {
+            cb(PageProgress {
+                site: site.name.clone(),
+                page: page_no,
+                fresh: cards.len(),
+                new_posts,
+                assets,
+            });
+        }
 
         if inserted == 0 {
             zero_streak += 1;
@@ -276,7 +308,7 @@ mod tests {
         let shared = Mutex::new(conn);
         let http = Http::new().unwrap();
 
-        let out = crawl_site(&http, &shared, &site, 50).await.unwrap();
+        let out = crawl_site(&http, &shared, &site, 50, None, None).await.unwrap();
         assert_eq!(out.stop, StopReason::MissingNext);
         assert_eq!(out.pages, 3);
         assert_eq!(out.new_posts, 3);
@@ -295,7 +327,7 @@ mod tests {
         let shared = Mutex::new(conn);
         let http = Http::new().unwrap();
 
-        let out = crawl_site(&http, &shared, &site, 50).await.unwrap();
+        let out = crawl_site(&http, &shared, &site, 50, None, None).await.unwrap();
         assert_eq!(out.stop, StopReason::ZeroYieldLoop);
         assert_eq!(out.pages, 4); // 1 new page + 3 zero-yield pages
         assert_eq!(out.new_posts, 1);
@@ -312,7 +344,7 @@ mod tests {
         let shared = Mutex::new(conn);
         let http = Http::new().unwrap();
 
-        let out = crawl_site(&http, &shared, &site, 5).await.unwrap();
+        let out = crawl_site(&http, &shared, &site, 5, None, None).await.unwrap();
         assert_eq!(out.stop, StopReason::MaxPages);
         assert_eq!(out.pages, 5);
         assert_eq!(out.new_posts, 5);
@@ -331,7 +363,7 @@ mod tests {
         let shared = Mutex::new(conn);
         let http = Http::new().unwrap();
 
-        let out = crawl_site(&http, &shared, &site, 10).await.unwrap();
+        let out = crawl_site(&http, &shared, &site, 10, None, None).await.unwrap();
         let c = shared.lock().unwrap();
         let total: i64 = posts::count_posts(&c).unwrap();
         let distinct: i64 = c

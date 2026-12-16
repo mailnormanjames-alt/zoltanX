@@ -1,4 +1,5 @@
 mod app;
+mod capture;
 mod constants;
 #[allow(dead_code)] // used by the crawl command in Phase 1
 mod crawl;
@@ -36,15 +37,24 @@ pub fn run() {
             );
             app.manage(sidecars);
 
+            let http = crawl::http::Http::new()?;
             app.manage(AppState {
                 conn: Mutex::new(conn),
                 sites,
                 data_dir,
+                http,
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                posters: Mutex::new(std::collections::HashMap::new()),
             });
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app::commands::list_sites,
+            app::commands::crawl_site,
+            app::commands::cancel_crawl,
+            app::commands::list_posts,
+            app::commands::get_poster,
             app::commands::create_download,
             app::commands::get_download,
             app::commands::list_downloads,
