@@ -18,4 +18,8 @@ pub enum ZError {
 
     #[error("download: {0}")]
     Download(String),
+
+    #[allow(dead_code)] // used by crawl code
+    #[error("http: {0}")]
+    Http(String),
 }

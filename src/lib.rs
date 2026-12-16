@@ -1,4 +1,7 @@
 mod app;
+mod constants;
+#[allow(dead_code)] // used by the crawl command in Phase 1
+mod crawl;
 mod db;
 mod error;
 mod logging;

@@ -21,6 +21,10 @@ toml = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync"] }
+scraper = "0.29.0"
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "cookies", "gzip", "brotli", "deflate"] }
 
 [profile.release]
 codegen-units = 1
