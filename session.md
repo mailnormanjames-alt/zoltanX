@@ -24,7 +24,7 @@ Last updated: 2026-12-16
 
 | Commit | Step |
 | --- | --- |
-| `52f686b` | demo: single-file UI/UX demo with mock data |
+| `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
 | `56cfc2a` | 3.1-3.5 resolve: post parse, embed detect, host matcher, yt-dlp wrapper, cache |
 | `f1b6958` | 2.4 crawl progress line, elapsed timer, Esc cancel |
