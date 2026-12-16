@@ -93,6 +93,7 @@ pub async fn crawl_site(
     let mut zero_streak = 0usize;
     let mut next_url: Option<String> = None;
     let mut referer: Option<String> = None;
+    let mut dedup = crate::crawl::Dedup::new();
 
     loop {
         if page_no >= max_pages {
@@ -136,7 +137,12 @@ pub async fn crawl_site(
         };
 
         page_no = this_page;
-        let cards = parse_cards(&page.html, &page.url, site)?;
+        let parsed = parse_cards(&page.html, &page.url, site)?;
+        // Global URL dedup: checked before insert (step 1.5).
+        let cards: Vec<_> = parsed
+            .into_iter()
+            .filter(|c| dedup.accept(&c.post_url))
+            .collect();
         let (inserted, total_assets) = {
             let c = conn.lock().unwrap_or_else(|e| e.into_inner());
             let inserted = store_cards(&c, site_id, &cards)?;
@@ -149,7 +155,7 @@ pub async fn crawl_site(
         tracing::info!(
             site = %site.name,
             page = page_no,
-            cards = cards.len(),
+            fresh = cards.len(),
             new_posts = inserted,
             assets,
             "page parsed"
@@ -311,6 +317,32 @@ mod tests {
         assert_eq!(out.pages, 5);
         assert_eq!(out.new_posts, 5);
 
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 1 check on the live site. Run with:
+    /// cargo test live_fsiblog -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "live network: fsiblog.dog"]
+    async fn live_fsiblog_ten_pages() {
+        let site = crate::registry::parse(REG).unwrap().remove("fsiblog").unwrap();
+        let (dir, conn) = temp_db("live");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+
+        let out = crawl_site(&http, &shared, &site, 10).await.unwrap();
+        let c = shared.lock().unwrap();
+        let total: i64 = posts::count_posts(&c).unwrap();
+        let distinct: i64 = c
+            .query_row("SELECT COUNT(DISTINCT url) FROM posts", [], |r| r.get(0))
+            .unwrap();
+        println!("live outcome: {out:?} total={total} distinct={distinct}");
+        assert_eq!(out.stop, StopReason::MaxPages);
+        assert_eq!(out.pages, 10);
+        assert_eq!(total, distinct, "duplicate post URLs");
+        assert_eq!(total, out.new_posts as i64);
+        drop(c);
         drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
     }
