@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use crate::error::{Result, ZError};
 
 pub mod downloads;
+pub mod posts;
 
 /// Migrations, applied in order. The index + 1 is stored in PRAGMA user_version.
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];

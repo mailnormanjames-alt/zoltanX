@@ -22,4 +22,7 @@ pub enum ZError {
     #[allow(dead_code)] // used by crawl code
     #[error("http: {0}")]
     Http(String),
+
+    #[error("crawl: {0}")]
+    Crawl(String),
 }
