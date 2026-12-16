@@ -7,6 +7,8 @@ mod db;
 mod error;
 mod logging;
 mod registry;
+#[allow(dead_code)] // wired to the Post pane in Phase 3 command step
+mod resolve;
 mod sidecar;
 
 use std::sync::Mutex;

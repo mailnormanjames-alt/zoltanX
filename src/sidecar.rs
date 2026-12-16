@@ -49,6 +49,12 @@ fn exe_name(name: &str) -> String {
     }
 }
 
+/// Full path of a bundled sidecar beside the app exe.
+#[allow(dead_code)] // used by the resolve and download steps
+pub fn binary_path(name: &str) -> PathBuf {
+    exe_dir().join(exe_name(name))
+}
+
 /// Run `<bin> <flag>` and return the version string. None on missing file, spawn error or bad exit.
 pub fn probe_bin(path: &Path, flag: &str, name: &str) -> Option<String> {
     if !path.is_file() {

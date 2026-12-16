@@ -25,4 +25,7 @@ pub enum ZError {
 
     #[error("crawl: {0}")]
     Crawl(String),
+
+    #[error("resolve: {0}")]
+    Resolve(String),
 }
