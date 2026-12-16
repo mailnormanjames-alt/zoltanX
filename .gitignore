@@ -2,6 +2,9 @@
 /target/
 /gen/schemas
 
+# Sidecar binaries are placed locally, not committed
+/binaries/
+
 # Logs
 logs
 *.log
