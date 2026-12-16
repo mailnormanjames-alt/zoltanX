@@ -101,6 +101,20 @@ function buildCard(post) {
   ph.className = "placeholder";
   ph.textContent = "…";
   thumb.appendChild(ph);
+
+  // Reject badge slot: filled only when the asset is rejected, never removed.
+  const badge = document.createElement("div");
+  badge.className = "reject-badge";
+  badge.hidden = true;
+  thumb.appendChild(badge);
+
+  // Duration over the poster.
+  if (post.duration != null) {
+    const dur = document.createElement("span");
+    dur.className = "duration-badge";
+    dur.textContent = formatDuration(post.duration);
+    thumb.appendChild(dur);
+  }
   card.appendChild(thumb);
 
   const body = document.createElement("div");
@@ -109,14 +123,47 @@ function buildCard(post) {
   title.className = "card-title";
   title.textContent = post.title || "(no title)";
   body.appendChild(title);
+
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const views = document.createElement("span");
+  views.className = "views";
+  views.textContent = post.views != null ? `${formatCount(post.views)} views` : "";
+  meta.appendChild(views);
+  body.appendChild(meta);
   card.appendChild(body);
 
+  applyBadge(badge, post);
   if (post.asset_id != null && post.poster_url && post.state !== "rejected") {
     loadPoster(post.asset_id, thumb, ph);
   } else if (post.state === "rejected") {
-    ph.textContent = post.reason || "rejected";
+    ph.textContent = "";
   }
   return card;
+}
+
+function formatDuration(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+function formatCount(n) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return String(n);
+}
+
+function applyBadge(badge, post) {
+  if (post.state === "rejected") {
+    badge.hidden = false;
+    badge.textContent = `REJECTED: ${post.reason || "filtered"}`;
+  } else {
+    badge.hidden = true;
+    badge.textContent = "";
+  }
 }
 
 async function loadPoster(assetId, thumb, placeholder) {

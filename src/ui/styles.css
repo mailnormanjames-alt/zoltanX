@@ -164,3 +164,43 @@ button:disabled {
   color: var(--muted);
   text-align: center;
 }
+
+.duration-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+  min-height: 14px;
+}
+
+.reject-badge {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  right: 6px;
+  background: rgba(255, 93, 93, 0.92);
+  color: #1a0a0a;
+  font-weight: 600;
+  font-size: 10px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reject-badge[hidden] {
+  display: none;
+}
