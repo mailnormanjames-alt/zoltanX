@@ -77,6 +77,22 @@ button:disabled {
   white-space: nowrap;
 }
 
+.crawl-bar {
+  display: flex;
+  gap: 16px;
+  padding: 4px 14px;
+  background: #131318;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  flex: none;
+}
+
+#elapsed {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
 .pane {
   flex: 1;
   min-height: 0;

@@ -10,8 +10,13 @@ const grid = document.querySelector("#grid");
 const siteSelect = document.querySelector("#site-select");
 const crawlBtn = document.querySelector("#crawl-btn");
 const statusEl = document.querySelector("#status");
+const pageInfoEl = document.querySelector("#page-info");
+const elapsedEl = document.querySelector("#elapsed");
 
 let posts = [];
+let crawling = false;
+let crawlStartedAt = 0;
+let elapsedTimer = null;
 let cols = 1;
 let rangeStart = -1;
 let rangeEnd = -1;
@@ -213,18 +218,89 @@ async function onPosterUpdated() {
   });
 }
 
+// ---- crawl progress, elapsed timer, Esc (step 2.4) ----
+function setPageInfo(page, items) {
+  pageInfoEl.textContent = `Page ${page} · ${items} items`;
+}
+
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function startTimer() {
+  stopTimer();
+  crawlStartedAt = Date.now();
+  elapsedEl.textContent = "0:00";
+  elapsedTimer = setInterval(() => {
+    elapsedEl.textContent = formatElapsed(Date.now() - crawlStartedAt);
+  }, 250);
+}
+
+function stopTimer() {
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+  elapsedEl.textContent = formatElapsed(Date.now() - crawlStartedAt);
+}
+
+async function onCrawlProgress() {
+  const { listen } = window.__TAURI__.event;
+  await listen("crawl-progress", async (event) => {
+    const p = event.payload || {};
+    setPageInfo(p.page || 0, p.fresh || 0);
+    await refreshPosts();
+  });
+}
+
+async function startCrawl() {
+  if (crawling) return;
+  const name = siteSelect.value;
+  if (!name) return;
+  crawling = true;
+  crawlBtn.disabled = true;
+  setStatus(`crawling ${name}…`);
+  setPageInfo(0, 0);
+  startTimer();
+  try {
+    const report = await invoke("crawl_site", { name, maxPages: 10 });
+    setStatus(
+      `done · ${report.pages} pages · ${report.new_posts} new · ${report.stop}`
+    );
+  } catch (e) {
+    setStatus(`crawl failed: ${e}`);
+  } finally {
+    stopTimer();
+    crawling = false;
+    crawlBtn.disabled = false;
+    await refreshPosts();
+  }
+}
+
+async function cancelCrawl() {
+  if (!crawling) return;
+  setStatus("cancelling…");
+  try {
+    await invoke("cancel_crawl");
+  } catch (e) {
+    setStatus(`cancel failed: ${e}`);
+  }
+}
+
 // ---- wiring ----
 grid.addEventListener("scroll", () => render(), { passive: true });
 window.addEventListener("resize", () => layout());
-crawlBtn.addEventListener("click", () => loadPostsOnly(true));
-siteSelect.addEventListener("change", () => {});
-
-async function loadPostsOnly() {
-  await refreshPosts();
-}
+crawlBtn.addEventListener("click", () => startCrawl());
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") cancelCrawl();
+});
 
 window.addEventListener("DOMContentLoaded", async () => {
   await onPosterUpdated();
+  await onCrawlProgress();
   await loadSites();
   await refreshPosts();
 });
