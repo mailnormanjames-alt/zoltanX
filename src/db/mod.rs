@@ -4,6 +4,8 @@ use rusqlite::Connection;
 
 use crate::error::{Result, ZError};
 
+pub mod downloads;
+
 /// Migrations, applied in order. The index + 1 is stored in PRAGMA user_version.
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
 
@@ -12,10 +14,9 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
 }
 
 /// Open the database under `data_dir` and run pending migrations. Called on boot.
-pub fn init(data_dir: &Path) -> Result<()> {
+pub fn init(data_dir: &Path) -> Result<Connection> {
     std::fs::create_dir_all(data_dir)?;
-    let _conn = open(&db_path(data_dir))?;
-    Ok(())
+    open(&db_path(data_dir))
 }
 
 pub fn open(path: &Path) -> Result<Connection> {

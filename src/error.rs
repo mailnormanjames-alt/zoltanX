@@ -15,4 +15,7 @@ pub enum ZError {
 
     #[error("registry: {0}")]
     Registry(String),
+
+    #[error("download: {0}")]
+    Download(String),
 }

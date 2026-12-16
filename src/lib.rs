@@ -1,10 +1,15 @@
+mod app;
 mod db;
 mod error;
 mod logging;
 mod registry;
 mod sidecar;
 
+use std::sync::Mutex;
+
 use tauri::Manager;
+
+use app::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -14,7 +19,7 @@ pub fn run() {
             logging::init(&data_dir)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "zoltan boot");
 
-            db::init(&data_dir)?;
+            let conn = db::init(&data_dir)?;
             let registry_path = registry::ensure_in(&data_dir)?;
             let sites = registry::load(&registry_path)?;
             tracing::info!(sites = sites.len(), "registry loaded");
@@ -28,8 +33,22 @@ pub fn run() {
             );
             app.manage(sidecars);
 
+            app.manage(AppState {
+                conn: Mutex::new(conn),
+                sites,
+                data_dir,
+            });
+
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            app::commands::create_download,
+            app::commands::get_download,
+            app::commands::list_downloads,
+            app::commands::set_download_state,
+            app::commands::update_download_progress,
+            app::commands::delete_download,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
