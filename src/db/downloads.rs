@@ -172,6 +172,16 @@ pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
     Ok(changed > 0)
 }
 
+/// Step 4.7: on restart, `active` rows return to `paused` so they can be
+/// resumed from their existing `.part`. Returns the number of rows changed.
+pub fn pause_active(conn: &Connection) -> Result<usize> {
+    let changed = conn.execute(
+        "UPDATE downloads SET state = 'paused' WHERE state = 'active'",
+        [],
+    )?;
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +271,21 @@ mod tests {
 
         assert!(!set_state(&conn, 999, DownloadState::Active, None).unwrap());
 
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_pauses_active_rows() {
+        let (dir, conn) = temp_db("restart");
+        let active = create(&conn, 1, "out/a.mp4").unwrap();
+        let queued = create(&conn, 1, "out/b.mp4").unwrap();
+        set_state(&conn, active.id, DownloadState::Active, None).unwrap();
+        assert_eq!(pause_active(&conn).unwrap(), 1);
+        assert_eq!(get(&conn, active.id).unwrap().unwrap().state, DownloadState::Paused);
+        assert_eq!(get(&conn, queued.id).unwrap().unwrap().state, DownloadState::Queued);
+        // A second boot changes nothing.
+        assert_eq!(pause_active(&conn).unwrap(), 0);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

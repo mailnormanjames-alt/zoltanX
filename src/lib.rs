@@ -4,6 +4,8 @@ mod constants;
 #[allow(dead_code)] // used by the crawl command in Phase 1
 mod crawl;
 mod db;
+#[allow(dead_code)] // wired to the download command
+mod download;
 mod error;
 mod logging;
 mod registry;
@@ -26,6 +28,11 @@ pub fn run() {
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "zoltan boot");
 
             let conn = db::init(&data_dir)?;
+            // Step 4.7: active rows with a .part return to paused on restart.
+            let paused = db::downloads::pause_active(&conn)?;
+            if paused > 0 {
+                tracing::info!(paused, "active downloads set to paused on boot");
+            }
             let registry_path = registry::ensure_in(&data_dir)?;
             let sites = registry::load(&registry_path)?;
             tracing::info!(sites = sites.len(), "registry loaded");
