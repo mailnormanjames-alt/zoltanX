@@ -6,7 +6,6 @@ use crate::error::{Result, ZError};
 use crate::registry::Site;
 
 /// Insert or refresh the `sites` row for a registry site. Returns its id.
-#[allow(dead_code)] // called by the crawl runner (step 1.4)
 pub fn ensure_site(conn: &Connection, site: &Site) -> Result<i64> {
     let family_json = serde_json::to_string(&site.family)
         .map_err(|e| ZError::Registry(format!("family json: {e}")))?;
@@ -65,4 +64,15 @@ pub fn insert_asset(conn: &Connection, post_id: i64, kind: &str, source_url: &st
 #[allow(dead_code)] // used by checks and the UI
 pub fn count_posts(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM posts", [], |r| r.get(0))?)
+}
+
+/// Number of poster/inline/video assets stored for one site.
+pub fn count_assets_for_site(conn: &Connection, site_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM assets a
+         JOIN posts p ON p.id = a.post_id
+         WHERE p.site_id = ?1",
+        params![site_id],
+        |r| r.get(0),
+    )?)
 }

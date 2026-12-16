@@ -15,7 +15,12 @@ pub struct ListingPage {
 /// Build the URL for page `page_no` from the registry `listing` template,
 /// e.g. `/page/{n}/` and host `fsiblog.dog`.
 pub fn page_url(host: &str, listing: &str, page_no: usize) -> String {
-    format!("https://{host}{}", listing.replace("{n}", &page_no.to_string()))
+    let base = if host.contains("://") {
+        host.to_string()
+    } else {
+        format!("https://{host}")
+    };
+    format!("{base}{}", listing.replace("{n}", &page_no.to_string()))
 }
 
 /// Fetch page `page_no` from the first family host that returns 2xx.
