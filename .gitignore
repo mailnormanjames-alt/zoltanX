@@ -1,4 +1,20 @@
-node_modules/
-target/
-dist/
+# Build output
+/target/
+/gen/schemas
+
+# Logs
+logs
+*.log
+
+# Local
+*.local
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# Freebuff Desktop
 .freebuff/
+.cloud-attachments/
