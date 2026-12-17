@@ -13,14 +13,31 @@
         <span class="brand">ZOLTAN</span>
         <select id="site-select" title="Site"></select>
         <button id="crawl-btn" type="button">Crawl listings</button>
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-pane="browse" role="tab" type="button">Browse</button>
+          <button class="tab" data-pane="post" role="tab" type="button">Post</button>
+          <button class="tab" data-pane="downloads" role="tab" type="button">
+            Downloads <span class="count" id="dl-count">0</span>
+          </button>
+        </nav>
         <span id="status" class="status"></span>
       </header>
       <div class="crawl-bar">
         <span id="page-info">Page 0 · 0 items</span>
         <span id="elapsed">0:00</span>
       </div>
-      <section id="browse-pane" class="pane">
+      <section id="browse-pane" class="pane active">
         <div id="grid" class="grid" tabindex="0"></div>
+      </section>
+      <section id="post-pane" class="pane">
+        <div id="post" class="post-wrap"></div>
+      </section>
+      <section id="downloads-pane" class="pane">
+        <div class="dl-toolbar">
+          <span class="dl-note">2 active max · 1 per host · pause, resume or cancel any item</span>
+          <button id="cleanup-btn" type="button" class="small">Clean stale part files</button>
+        </div>
+        <div id="dl-list" class="dl-list"></div>
       </section>
     </main>
   </body>

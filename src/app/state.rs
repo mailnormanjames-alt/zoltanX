@@ -5,8 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 
+use crate::app::media::{DownloadCtl, PostDetail};
 use crate::crawl::http::Http;
+use crate::download::DownloadLimiter;
 use crate::registry::Site;
+use crate::resolve::cache::ResolveCache;
 
 /// Shared app state managed by Tauri.
 pub struct AppState {
@@ -17,6 +20,13 @@ pub struct AppState {
     pub cancel: Arc<AtomicBool>,
     /// Poster bytes by asset id, so the grid does not refetch on scroll.
     pub posters: Mutex<HashMap<i64, Arc<Vec<u8>>>>,
-    #[allow(dead_code)] // used for the download dir and cookie jar (Phase 4)
     pub data_dir: PathBuf,
+    /// Resolve cache: memory only, 10 min TTL (step 3.5).
+    pub resolve_cache: Mutex<ResolveCache>,
+    /// Parsed post detail by post id (kept with the resolve cache).
+    pub post_details: Mutex<HashMap<i64, PostDetail>>,
+    /// 2 global downloads, 1 per host (step 4.5).
+    pub limiter: Arc<DownloadLimiter>,
+    /// Pause/cancel flags for downloads that are running now.
+    pub download_ctl: Mutex<HashMap<i64, Arc<DownloadCtl>>>,
 }

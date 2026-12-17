@@ -57,6 +57,7 @@ pub fn delete_part(final_path: &Path) {
 }
 
 /// Append handle for the `.part` file (used by native fetch downloads).
+#[allow(dead_code)] // used by the native fetch download path (Phase 7)
 pub struct PartFile {
     final_path: PathBuf,
     part_path: PathBuf,
@@ -64,6 +65,7 @@ pub struct PartFile {
     bytes_written: u64,
 }
 
+#[allow(dead_code)] // used by the native fetch download path (Phase 7)
 impl PartFile {
     /// Open (or create) the `.part` in append mode. An existing part resumes
     /// from its current length.

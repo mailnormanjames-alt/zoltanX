@@ -4,12 +4,10 @@ mod constants;
 #[allow(dead_code)] // used by the crawl command in Phase 1
 mod crawl;
 mod db;
-#[allow(dead_code)] // wired to the download command
 mod download;
 mod error;
 mod logging;
 mod registry;
-#[allow(dead_code)] // wired to the Post pane in Phase 3 command step
 mod resolve;
 mod sidecar;
 
@@ -54,6 +52,10 @@ pub fn run() {
                 http,
                 cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 posters: Mutex::new(std::collections::HashMap::new()),
+                resolve_cache: Mutex::new(resolve::cache::ResolveCache::default()),
+                post_details: Mutex::new(std::collections::HashMap::new()),
+                limiter: std::sync::Arc::new(download::DownloadLimiter::new()),
+                download_ctl: Mutex::new(std::collections::HashMap::new()),
             });
 
             Ok(())
@@ -70,6 +72,14 @@ pub fn run() {
             app::commands::set_download_state,
             app::commands::update_download_progress,
             app::commands::delete_download,
+            app::media::sidecar_status,
+            app::media::resolve_post,
+            app::media::get_image,
+            app::media::start_download,
+            app::media::pause_download,
+            app::media::cancel_download,
+            app::media::resume_download,
+            app::media::cleanup_parts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

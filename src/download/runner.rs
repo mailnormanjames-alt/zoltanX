@@ -23,9 +23,10 @@ pub struct RunSpec<'a> {
 }
 
 /// yt-dlp arguments: `-c --no-playlist --newline --referer <post> --cookies <jar>
-/// -f "<format>" -o "<dir>/<slug>.part" <url>`.
+/// -f "<format>" -o "<dir>/<slug>.mp4" <url>`. yt-dlp writes its own
+/// `<slug>.mp4.part` (the same path `writer::part_path` uses), so the file
+/// on disk is always `.part` until the download finishes.
 pub fn args(spec: &RunSpec<'_>) -> Vec<String> {
-    let part = writer::part_path(spec.final_path);
     let mut args: Vec<String> = vec![
         "-c".into(),
         "--no-playlist".into(),
@@ -40,7 +41,7 @@ pub fn args(spec: &RunSpec<'_>) -> Vec<String> {
     args.push("-f".into());
     args.push(FORMAT_SELECTOR.into());
     args.push("-o".into());
-    args.push(part.to_string_lossy().into_owned());
+    args.push(spec.final_path.to_string_lossy().into_owned());
     args.push(spec.url.into());
     args
 }
@@ -49,21 +50,35 @@ pub fn args(spec: &RunSpec<'_>) -> Vec<String> {
 pub enum RunEnd {
     Done,
     Cancelled,
+    Paused,
     Failed(String),
 }
 
 #[derive(Debug, Clone)]
 pub struct RunOutcome {
     pub end: RunEnd,
+    #[allow(dead_code)] // read by tests and later resume checks
     pub bytes_part: u64,
 }
 
 /// Run yt-dlp for one download. Creates the `.part` before spawning. On
 /// cancel or failure the child is killed and the `.part` is deleted. On
 /// success the `.part` stays for verify; the caller renames or deletes it.
+#[allow(dead_code)] // thin wrapper used by tests
 pub fn run(
     spec: &RunSpec<'_>,
     cancel: Option<&AtomicBool>,
+    on_progress: impl FnMut(Progress),
+) -> Result<RunOutcome> {
+    run_controlled(spec, cancel, None, on_progress)
+}
+
+/// Like `run`, with a second flag for pause. Pause stops yt-dlp and keeps the
+/// `.part` so a later resume continues with `-c`. Cancel deletes the `.part`.
+pub fn run_controlled(
+    spec: &RunSpec<'_>,
+    cancel: Option<&AtomicBool>,
+    pause: Option<&AtomicBool>,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<RunOutcome> {
     if !spec.yt_dlp.is_file() {
@@ -118,7 +133,9 @@ pub fn run(
     });
 
     let cancelled = || cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
+    let paused = || pause.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
     let mut was_cancelled = false;
+    let mut was_paused = false;
 
     loop {
         // Drain available progress lines.
@@ -134,6 +151,11 @@ pub fn run(
         }
         if cancelled() {
             was_cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        if paused() {
+            was_paused = true;
             let _ = child.kill();
             break;
         }
@@ -160,6 +182,12 @@ pub fn run(
             bytes_part: 0,
         });
     }
+    if was_paused {
+        return Ok(RunOutcome {
+            end: RunEnd::Paused,
+            bytes_part: writer::part_len(spec.final_path),
+        });
+    }
     let ok = status.map(|s| s.success()).unwrap_or(false);
     if !ok {
         writer::delete_part(spec.final_path);
@@ -178,13 +206,21 @@ pub fn run(
             bytes_part: 0,
         });
     }
+    // On success yt-dlp renames its `.part` to the final path. Some runs may
+    // leave the `.part` for the caller; report whichever exists.
+    let bytes = if spec.final_path.is_file() {
+        std::fs::metadata(spec.final_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        writer::part_len(spec.final_path)
+    };
     Ok(RunOutcome {
         end: RunEnd::Done,
-        bytes_part: writer::part_len(spec.final_path),
+        bytes_part: bytes,
     })
 }
 
 /// Reopen yt-dlp resume offset: bytes already in the `.part`.
+#[allow(dead_code)] // read by tests and resume diagnostics
 pub fn resume_offset(final_path: &Path) -> u64 {
     writer::part_len(final_path)
 }
@@ -224,7 +260,8 @@ mod tests {
         let f = a.iter().position(|x| x == "-f").unwrap();
         assert_eq!(a[f + 1], "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b");
         let o = a.iter().position(|x| x == "-o").unwrap();
-        assert!(a[o + 1].ends_with("clip.mp4.part"));
+        assert!(a[o + 1].ends_with("clip.mp4"));
+        assert!(!a[o + 1].ends_with(".part"), "yt-dlp adds .part itself");
         assert_eq!(a.last().unwrap(), "https://cdn.test/v.mp4");
     }
 
@@ -252,6 +289,106 @@ mod tests {
         writer::create_part(&final_path).unwrap();
         std::fs::write(writer::part_path(&final_path), b"12345").unwrap();
         assert_eq!(resume_offset(&final_path), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 4 check with the bundled sidecars and a local HTTP server.
+    /// Run with: cargo test live_local_download -- --ignored --nocapture
+    #[test]
+    #[ignore = "local live: bundled yt-dlp and ffmpeg + local HTTP server"]
+    fn live_local_download_verifies_cancels_and_catches_truncation() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let yt = manifest.join("target/debug/yt-dlp.exe");
+        let ff = manifest.join("target/debug/ffmpeg.exe");
+        assert!(yt.is_file(), "missing {}", yt.display());
+        assert!(ff.is_file(), "missing {}", ff.display());
+
+        let dir = std::env::temp_dir().join(format!("zoltan-live-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.mp4");
+        let status = Command::new(&ff)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "testsrc=duration=2:size=160x120:rate=10", "-c:v", "libx264", "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&src)
+            .status()
+            .expect("ffmpeg spawn");
+        assert!(status.success(), "ffmpeg sample create failed");
+        let data = std::fs::read(&src).unwrap();
+        assert!(data.len() > 1000, "sample too small: {}", data.len());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let payload = data.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&payload);
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/clip.mp4");
+
+        // 1. Full download to Done, verify passes, rename leaves no .part.
+        let final_path = dir.join("out").join("clip.mp4");
+        let spec = RunSpec {
+            yt_dlp: &yt,
+            url: &url,
+            referer: "http://127.0.0.1/",
+            cookies: None,
+            final_path: &final_path,
+        };
+        let out = run(&spec, None, |_| {}).expect("run");
+        println!("full run: {:?}", out);
+        assert_eq!(out.end, RunEnd::Done, "full download must finish");
+        // yt-dlp renames its .part to final on success; if a .part is left,
+        // the caller finishes it. Verify runs on whichever exists.
+        let part = writer::part_path(&final_path);
+        assert!(final_path.is_file() || part.is_file(), "file must exist after Done");
+        let produced = if final_path.is_file() {
+            final_path.clone()
+        } else {
+            writer::finish_part(&final_path).unwrap()
+        };
+        let ok = crate::download::verify::verify_file(&ff, &produced, 2).expect("ffmpeg probe");
+        println!("verify ok: {ok}");
+        assert!(ok, "duration must be within 2 s");
+        assert!(!part.exists());
+        assert_eq!(std::fs::metadata(&produced).unwrap().len(), data.len() as u64);
+
+        // 2. Truncated file fails verify.
+        let truncated = dir.join("trunc.mp4");
+        std::fs::write(&truncated, &data[..data.len() * 2 / 5]).unwrap();
+        let v = crate::download::verify::verify_file(&ff, &truncated, 2).expect("probe");
+        println!("truncated verify: {v}");
+        assert!(!v, "truncated file must fail verify");
+
+        // 3. Cancel deletes the .part and leaves no final file.
+        let cancel = AtomicBool::new(true);
+        let final2 = dir.join("out2").join("clip2.mp4");
+        let spec2 = RunSpec {
+            final_path: &final2,
+            ..spec
+        };
+        let out2 = run(&spec2, Some(&cancel), |_| {}).expect("cancel run");
+        println!("cancel run: {:?}", out2);
+        assert_eq!(out2.end, RunEnd::Cancelled);
+        assert!(!writer::part_path(&final2).exists());
+        assert!(!final2.exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

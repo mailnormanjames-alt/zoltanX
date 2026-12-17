@@ -1,4 +1,4 @@
-// ZOLTAN Browse pane: virtualized poster grid (Phase 2).
+// ZOLTAN UI: Browse grid, Post pane with player, Downloads queue.
 const { invoke } = window.__TAURI__.core;
 
 const CARD_W = 220;
@@ -12,6 +12,10 @@ const crawlBtn = document.querySelector("#crawl-btn");
 const statusEl = document.querySelector("#status");
 const pageInfoEl = document.querySelector("#page-info");
 const elapsedEl = document.querySelector("#elapsed");
+const postEl = document.querySelector("#post");
+const dlListEl = document.querySelector("#dl-list");
+const dlCountEl = document.querySelector("#dl-count");
+const cleanupBtn = document.querySelector("#cleanup-btn");
 
 let posts = [];
 let crawling = false;
@@ -24,10 +28,45 @@ let inner = null;
 const posterUrls = new Map(); // asset_id -> blob object URL
 const posterPending = new Set();
 
+const tabs = [...document.querySelectorAll(".tab")];
+let activePane = "browse";
+let sidecars = { ready: false, missing: ["yt-dlp", "ffmpeg"] };
+let currentPost = null;
+let currentDetail = null;
+let selectedFormat = 0;
+let downloads = [];
+const dlProgress = new Map(); // id -> { percent, speed, bytes_total }
+
 function setStatus(text) {
   statusEl.textContent = text || "";
 }
 
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[c]);
+}
+
+// ---------- panes ----------
+function showPane(name) {
+  activePane = name;
+  for (const t of tabs) t.classList.toggle("active", t.dataset.pane === name);
+  for (const p of document.querySelectorAll(".pane")) {
+    p.classList.toggle("active", p.id === `${name}-pane`);
+  }
+  if (name === "browse") layout();
+  if (name === "downloads") refreshDownloads();
+}
+
+for (const t of tabs) {
+  t.addEventListener("click", () => showPane(t.dataset.pane));
+}
+
+// ---------- sites + posts ----------
 async function loadSites() {
   const names = await invoke("list_sites");
   siteSelect.innerHTML = "";
@@ -50,6 +89,7 @@ function computeCols() {
 }
 
 function layout() {
+  if (!grid.clientWidth) return;
   cols = computeCols();
   if (!inner) {
     inner = document.createElement("div");
@@ -64,7 +104,6 @@ function layout() {
   }
   const rows = Math.ceil(posts.length / cols);
   inner.style.height = `${rows * ROW_H}px`;
-  // Force a re-render of the visible window.
   rangeStart = rangeEnd = -1;
   render();
 }
@@ -99,7 +138,9 @@ function render() {
 
 function buildCard(post) {
   const card = document.createElement("article");
-  card.className = "card";
+  card.className = "card" + (post.state === "rejected" ? " rejected" : "");
+  card.tabIndex = 0;
+  card.title = "Open post";
   const thumb = document.createElement("div");
   thumb.className = "thumb";
   const ph = document.createElement("div");
@@ -107,13 +148,11 @@ function buildCard(post) {
   ph.textContent = "…";
   thumb.appendChild(ph);
 
-  // Reject badge slot: filled only when the asset is rejected, never removed.
   const badge = document.createElement("div");
   badge.className = "reject-badge";
   badge.hidden = true;
   thumb.appendChild(badge);
 
-  // Duration over the poster.
   if (post.duration != null) {
     const dur = document.createElement("span");
     dur.className = "duration-badge";
@@ -144,6 +183,14 @@ function buildCard(post) {
   } else if (post.state === "rejected") {
     ph.textContent = "";
   }
+  const open = () => openPost(post);
+  card.addEventListener("click", open);
+  card.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      open();
+    }
+  });
   return card;
 }
 
@@ -159,6 +206,14 @@ function formatCount(n) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
   return String(n);
+}
+
+function formatBytes(n) {
+  if (n == null) return "?";
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GiB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KiB`;
+  return `${n} B`;
 }
 
 function applyBadge(badge, post) {
@@ -181,7 +236,7 @@ async function loadPoster(assetId, thumb, placeholder) {
   try {
     const data = await invoke("get_poster", { assetId });
     const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
-    const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: sniffType(bytes) }));
     posterUrls.set(assetId, url);
     if (thumb.isConnected) applyPoster(thumb, placeholder, url);
   } catch (e) {
@@ -189,6 +244,13 @@ async function loadPoster(assetId, thumb, placeholder) {
   } finally {
     posterPending.delete(assetId);
   }
+}
+
+function sniffType(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return "image/png";
+  if (bytes[0] === 0x47 && bytes[1] === 0x49) return "image/gif";
+  return "image/webp";
 }
 
 function applyPoster(thumb, placeholder, url) {
@@ -200,8 +262,6 @@ function applyPoster(thumb, placeholder, url) {
   img.src = url;
 }
 
-// A poster that turns out to be rejected (non-image bytes, bad size) is
-// badged on the spot and stays in the grid.
 async function onPosterUpdated() {
   const { listen } = window.__TAURI__.event;
   await listen("poster-updated", (event) => {
@@ -212,13 +272,12 @@ async function onPosterUpdated() {
         post.reason = reason;
       }
     }
-    // Rebuild the visible window so the badge shows.
     rangeStart = rangeEnd = -1;
     render();
   });
 }
 
-// ---- crawl progress, elapsed timer, Esc (step 2.4) ----
+// ---------- crawl progress, elapsed timer, Esc ----------
 function setPageInfo(page, items) {
   pageInfoEl.textContent = `Page ${page} · ${items} items`;
 }
@@ -267,9 +326,7 @@ async function startCrawl() {
   startTimer();
   try {
     const report = await invoke("crawl_site", { name, maxPages: 10 });
-    setStatus(
-      `done · ${report.pages} pages · ${report.new_posts} new · ${report.stop}`
-    );
+    setStatus(`done · ${report.pages} pages · ${report.new_posts} new · ${report.stop}`);
   } catch (e) {
     setStatus(`crawl failed: ${e}`);
   } finally {
@@ -290,17 +347,415 @@ async function cancelCrawl() {
   }
 }
 
-// ---- wiring ----
+// ---------- Post pane (Phase 3 + Phase 5) ----------
+async function openPost(post) {
+  currentPost = post;
+  currentDetail = null;
+  selectedFormat = 0;
+  showPane("post");
+  postEl.innerHTML = '<div class="empty">Resolving post…</div>';
+  setStatus(`resolving ${post.title || post.url}…`);
+  try {
+    const detail = await invoke("resolve_post", { postId: post.id, force: false });
+    if (currentPost !== post) return;
+    currentDetail = detail;
+    renderPost();
+    setStatus(
+      detail.cache_hit
+        ? "resolved from cache"
+        : detail.resolve_error
+          ? `resolve: ${detail.resolve_error}`
+          : "resolved"
+    );
+  } catch (e) {
+    if (currentPost !== post) return;
+    postEl.innerHTML = `<div class="empty"><div class="error-box">${escapeHtml(e)}</div>
+      <button id="retry-resolve" type="button">Retry</button></div>`;
+    postEl.querySelector("#retry-resolve")?.addEventListener("click", () => forceResolve());
+    setStatus(`resolve failed: ${e}`);
+  }
+}
+
+async function forceResolve() {
+  if (!currentPost) return;
+  const post = currentPost;
+  postEl.innerHTML = '<div class="empty">Re-resolving post…</div>';
+  setStatus("cache dropped, resolving again…");
+  try {
+    const detail = await invoke("resolve_post", { postId: post.id, force: true });
+    if (currentPost !== post) return;
+    currentDetail = detail;
+    selectedFormat = 0;
+    renderPost();
+    setStatus(detail.resolve_error ? `resolve: ${detail.resolve_error}` : "re-resolved");
+  } catch (e) {
+    setStatus(`resolve failed: ${e}`);
+    postEl.innerHTML = `<div class="empty"><div class="error-box">${escapeHtml(e)}</div></div>`;
+  }
+}
+
+function renderPost() {
+  const d = currentDetail;
+  if (!d) return;
+  const fmt = d.formats[selectedFormat] || null;
+  const canDownload = sidecars.ready && !!fmt;
+
+  const formatsHtml = d.formats.length
+    ? d.formats
+        .map((f, i) => {
+          const label = [f.format_id || "direct", f.ext].filter(Boolean).join(" · ");
+          return `<div class="format ${i === selectedFormat ? "selected" : ""}" data-format="${i}" role="radio" aria-checked="${i === selectedFormat}" tabindex="0">
+            <span class="name">${escapeHtml(label)}</span>
+            <span class="size">${f.filesize != null ? formatBytes(f.filesize) : "size ?"}</span>
+          </div>`;
+        })
+        .join("")
+    : '<div class="mini-note">No formats yet.</div>';
+
+  const playerHtml = d.direct_url
+    ? `<div class="player">
+         <video id="player" controls preload="metadata" src="${escapeHtml(d.direct_url)}"></video>
+       </div>
+       <div class="mini-note">Player streams the direct URL from the resolver cache. Playback never writes to the download folder.${
+         d.direct_url.toLowerCase().includes(".m3u8")
+           ? " HLS (.m3u8) has no bundled JS player yet; playback may not start."
+           : ""
+       }</div>`
+    : `<div class="player"><div class="no-video">No direct URL yet.${
+        d.resolve_error ? ` ${escapeHtml(d.resolve_error)}` : ""
+      }</div></div>`;
+
+  const inlineHtml = d.inline_images
+    .map((img, i) => {
+      const cls = img.state === "rejected" ? "img rejected" : "img";
+      return `<div class="${cls}" data-inline="${i}">
+        <span class="ph">${img.state === "rejected" ? "" : "…"}</span>
+        ${
+          img.state === "rejected"
+            ? `<div class="reject-badge">REJECTED: ${escapeHtml(img.reason || "filtered")}</div>`
+            : ""
+        }
+      </div>`;
+    })
+    .join("");
+
+  const gateNote = sidecars.ready
+    ? ""
+    : `<div class="error-box">Downloads are blocked. Missing sidecar: ${escapeHtml(
+        sidecars.missing.join(", ")
+      )}</div>`;
+
+  postEl.innerHTML = `
+    <div class="post-grid">
+      <div>
+        <h1 class="post-title">${escapeHtml(d.title || currentPost?.title || "(no title)")}</h1>
+        <div class="post-meta">
+          <span>${escapeHtml(d.url)}</span>
+          ${d.duration != null ? `<span>${formatDuration(d.duration)}</span>` : ""}
+          ${d.views != null ? `<span>${formatCount(d.views)} views</span>` : ""}
+          <span>embed: ${escapeHtml(d.host_kind)}${d.direct_mp4 ? " (direct mp4)" : ""}</span>
+        </div>
+        ${d.resolve_error ? `<div class="error-box">resolve failed: ${escapeHtml(d.resolve_error)}</div>` : ""}
+        ${playerHtml}
+        <div class="panel" style="margin-top:12px">
+          <h3>Inline images</h3>
+          ${
+            d.inline_images.length
+              ? `<div class="inline">${inlineHtml}</div>`
+              : '<div class="mini-note">No inline images on this page.</div>'
+          }
+          <div class="mini-note">Fetched through the app with the post as referer. Only data-src, data-orig-file and href are read. Rejected images keep their badge.</div>
+        </div>
+      </div>
+      <div>
+        <div class="panel">
+          <h3>Formats</h3>
+          <div class="formats" role="radiogroup">${formatsHtml}</div>
+          ${gateNote}
+          <div class="download-row">
+            <button class="primary" id="download-btn" type="button" ${
+              canDownload ? "" : "disabled"
+            }>Download</button>
+            <button id="resolve-again" type="button" ${sidecars.ready ? "" : "disabled"}>Re-resolve</button>
+          </div>
+          <div class="mini-note">Resolve is cached in memory for 10 min. A CDN 403 drops the entry. Nothing is saved across restarts.</div>
+        </div>
+        <div class="panel">
+          <h3>Resolve info</h3>
+          <div class="mini-note" style="word-break:break-all">${
+            d.embed_url ? escapeHtml(d.embed_url) : "no embed"
+          }</div>
+          <div class="mini-note">Host kind: <b>${escapeHtml(d.host_kind)}</b> · ${
+            d.cache_hit ? "cache hit" : "fresh resolve"
+          }<br />Direct .mp4 skips yt-dlp.</div>
+        </div>
+        <div class="panel">
+          <h3>Sidecars</h3>
+          <div class="mini-note">yt-dlp: ${escapeHtml(sidecars.yt_dlp || "missing")}<br />ffmpeg: ${escapeHtml(
+            sidecars.ffmpeg || "missing"
+          )}</div>
+        </div>
+      </div>
+    </div>`;
+
+  postEl.querySelectorAll(".format").forEach((f) => {
+    const pick = () => {
+      selectedFormat = Number(f.dataset.format);
+      renderPost();
+    };
+    f.addEventListener("click", pick);
+    f.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    });
+  });
+  postEl.querySelector("#resolve-again")?.addEventListener("click", () => forceResolve());
+  postEl.querySelector("#download-btn")?.addEventListener("click", () => startDownload());
+  loadInlineImages(d);
+}
+
+async function loadInlineImages(detail) {
+  const boxes = [...postEl.querySelectorAll(".inline .img")];
+  for (const img of detail.inline_images) {
+    if (img.state === "rejected") continue;
+    const box = postEl.querySelector(`.inline .img[data-inline="${detail.inline_images.indexOf(img)}"]`);
+    if (!box) continue;
+    try {
+      const data = await invoke("get_image", { url: img.url, postId: detail.post_id });
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+      const url = URL.createObjectURL(new Blob([bytes], { type: sniffType(bytes) }));
+      const el = new Image();
+      el.onload = () => {
+        box.querySelector(".ph")?.remove();
+        box.prepend(el);
+      };
+      el.src = url;
+    } catch (e) {
+      if (!box.isConnected) continue;
+      box.classList.add("rejected");
+      box.querySelector(".ph")?.remove();
+      const badge = document.createElement("div");
+      badge.className = "reject-badge";
+      badge.textContent = `REJECTED: ${e}`;
+      box.appendChild(badge);
+    }
+  }
+  void boxes;
+}
+
+async function startDownload() {
+  const d = currentDetail;
+  const fmt = d?.formats[selectedFormat];
+  if (!d || !fmt) return;
+  try {
+    const row = await invoke("start_download", {
+      postId: d.post_id,
+      url: fmt.url,
+      formatId: fmt.format_id,
+      filesize: fmt.filesize,
+      duration: d.duration,
+      title: d.title,
+    });
+    setStatus(`queued download #${row.id}`);
+    showPane("downloads");
+  } catch (e) {
+    setStatus(`download not started: ${e}`);
+    const box = document.createElement("div");
+    box.className = "error-box";
+    box.style.marginTop = "10px";
+    box.textContent = e;
+    postEl.querySelector(".panel")?.appendChild(box);
+  }
+}
+
+// ---------- Downloads pane ----------
+async function refreshDownloads() {
+  try {
+    downloads = await invoke("list_downloads");
+  } catch (e) {
+    setStatus(`load downloads failed: ${e}`);
+    return;
+  }
+  downloads.sort((a, b) => b.id - a.id);
+  dlCountEl.textContent = String(downloads.filter((d) => !["done"].includes(d.state)).length);
+  renderDownloads();
+}
+
+function renderDownloads() {
+  if (downloads.length === 0) {
+    dlListEl.innerHTML =
+      '<div class="empty">Queue is empty. Open a post in Browse, pick a format and press Download.</div>';
+    return;
+  }
+  dlListEl.innerHTML = "";
+  for (const d of downloads) {
+    const prog = dlProgress.get(d.id) || {};
+    const total = d.bytes_total ?? prog.bytes_total ?? null;
+    const done = prog.bytes_done ?? d.bytes_done ?? 0;
+    const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const fileName = (d.path || "").split(/[\\/]/).pop() || d.path;
+
+    const row = document.createElement("div");
+    row.className = "dl";
+
+    const main = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = fileName;
+    main.appendChild(name);
+
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    sub.textContent = `#${d.id} · ${formatBytes(done)} / ${
+      total != null ? formatBytes(total) : "?"
+    }${prog.speed ? ` · ${prog.speed}` : ""} · ${d.path}`;
+    main.appendChild(sub);
+
+    const bar = document.createElement("div");
+    bar.className =
+      "bar" + (d.state === "done" ? " done" : d.state === "failed" || d.state === "rejected" ? " failed" : "");
+    const fill = document.createElement("i");
+    fill.style.width = (d.state === "done" ? 100 : pct) + "%";
+    bar.appendChild(fill);
+    main.appendChild(bar);
+
+    if (d.reason) {
+      const reason = document.createElement("div");
+      reason.className =
+        "reason" + (d.state === "failed" || d.state === "rejected" ? " bad" : "");
+      reason.textContent = d.reason;
+      main.appendChild(reason);
+    }
+    row.appendChild(main);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const pill = document.createElement("span");
+    pill.className = `pill ${d.state}`;
+    pill.textContent = d.state;
+    actions.appendChild(pill);
+
+    const mk = (label, cls, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    if (d.state === "active") {
+      actions.append(
+        mk("Pause", "small", () => pauseDownload(d)),
+        mk("Cancel", "small danger", () => cancelDownload(d))
+      );
+    } else if (d.state === "paused") {
+      actions.append(
+        mk("Resume", "small", () => resumeDownload(d)),
+        mk("Cancel", "small danger", () => cancelDownload(d))
+      );
+    } else if (d.state === "queued") {
+      actions.append(mk("Cancel", "small danger", () => cancelDownload(d)));
+    } else if (d.state === "failed" || d.state === "rejected") {
+      actions.append(
+        mk("Retry", "small", () => resumeDownload(d)),
+        mk("Remove", "small danger", () => removeDownload(d))
+      );
+    } else {
+      actions.append(mk("Remove", "small", () => removeDownload(d)));
+    }
+    row.appendChild(actions);
+    dlListEl.appendChild(row);
+  }
+}
+
+async function pauseDownload(d) {
+  const ok = await invoke("pause_download", { id: d.id });
+  if (!ok) setStatus(`download #${d.id} is not running`);
+  await refreshDownloads();
+}
+
+async function cancelDownload(d) {
+  const ok = await invoke("cancel_download", { id: d.id });
+  if (!ok) setStatus(`download #${d.id} is not running`);
+  await refreshDownloads();
+}
+
+async function resumeDownload(d) {
+  try {
+    await invoke("resume_download", { id: d.id });
+    setStatus(`resuming #${d.id}`);
+  } catch (e) {
+    setStatus(`resume failed: ${e}`);
+  }
+  await refreshDownloads();
+}
+
+async function removeDownload(d) {
+  try {
+    await invoke("delete_download", { id: d.id });
+    dlProgress.delete(d.id);
+  } catch (e) {
+    setStatus(`remove failed: ${e}`);
+  }
+  await refreshDownloads();
+}
+
+async function onDownloadEvents() {
+  const { listen } = window.__TAURI__.event;
+  await listen("download-progress", (event) => {
+    const p = event.payload || {};
+    dlProgress.set(p.id, p);
+    if (activePane === "downloads") renderDownloads();
+  });
+  await listen("downloads-changed", async () => {
+    if (activePane === "downloads") await refreshDownloads();
+    else {
+      // Keep the badge count fresh without opening the pane.
+      try {
+        const list = await invoke("list_downloads");
+        downloads = list.sort((a, b) => b.id - a.id);
+        dlCountEl.textContent = String(downloads.filter((d) => d.state !== "done").length);
+      } catch (e) {
+        void e;
+      }
+    }
+  });
+}
+
+// ---------- wiring ----------
 grid.addEventListener("scroll", () => render(), { passive: true });
-window.addEventListener("resize", () => layout());
+window.addEventListener("resize", () => {
+  if (activePane === "browse") layout();
+});
 crawlBtn.addEventListener("click", () => startCrawl());
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") cancelCrawl();
+});
+cleanupBtn.addEventListener("click", async () => {
+  try {
+    const n = await invoke("cleanup_parts");
+    setStatus(n ? `removed ${n} stale part file(s)` : "no stale part files");
+  } catch (e) {
+    setStatus(`cleanup failed: ${e}`);
+  }
+  await refreshDownloads();
 });
 
 window.addEventListener("DOMContentLoaded", async () => {
   await onPosterUpdated();
   await onCrawlProgress();
+  await onDownloadEvents();
   await loadSites();
   await refreshPosts();
+  try {
+    sidecars = await invoke("sidecar_status");
+    if (!sidecars.ready) {
+      setStatus(`downloads blocked: missing ${sidecars.missing.join(", ")}`);
+    }
+  } catch (e) {
+    setStatus(`sidecar probe failed: ${e}`);
+  }
+  await refreshDownloads();
 });
