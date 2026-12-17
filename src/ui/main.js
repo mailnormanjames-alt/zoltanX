@@ -49,6 +49,7 @@ const confirmTextEl = document.querySelector("#confirm-text");
 const confirmOkBtn = document.querySelector("#confirm-ok");
 const confirmCancelBtn = document.querySelector("#confirm-cancel");
 let selectedAssets = new Set();
+let currentHls = null;
 let appBooted = false;
 let pendingConfirm = null;
 let registryDirty = false;
@@ -645,7 +646,19 @@ async function forceResolve() {
   }
 }
 
+function destroyHls() {
+  if (currentHls) {
+    try {
+      currentHls.destroy();
+    } catch (e) {
+      void e;
+    }
+    currentHls = null;
+  }
+}
+
 function renderPost() {
+  destroyHls();
   const d = currentDetail;
   if (!d) return;
   const fmt = d.formats[selectedFormat] || null;
@@ -665,14 +678,13 @@ function renderPost() {
         .join("")
     : '<div class="mini-note">No formats yet.</div>';
 
+  const isHls = !!d.direct_url && d.direct_url.toLowerCase().includes(".m3u8");
   const playerHtml = d.direct_url
     ? `<div class="player">
-         <video id="player" controls preload="metadata" src="${escapeHtml(d.direct_url)}"></video>
+         <video id="player" controls preload="metadata"${isHls ? "" : ` src="${escapeHtml(d.direct_url)}"`}></video>
        </div>
        <div class="mini-note">Player streams the direct URL from the resolver cache. Playback never writes to the download folder.${
-         d.direct_url.toLowerCase().includes(".m3u8")
-           ? " HLS (.m3u8) has no bundled JS player yet; playback may not start."
-           : ""
+         isHls ? " HLS (.m3u8) plays through the bundled hls.js player." : ""
        }</div>`
     : `<div class="player"><div class="no-video">No direct URL yet.${
         d.resolve_error ? ` ${escapeHtml(d.resolve_error)}` : ""
@@ -783,6 +795,17 @@ function renderPost() {
         </div>
       </div>
     </div>`;
+
+  const playerEl = postEl.querySelector("#player");
+  if (isHls && playerEl && window.Hls) {
+    if (Hls.isSupported()) {
+      currentHls = new Hls();
+      currentHls.loadSource(d.direct_url);
+      currentHls.attachMedia(playerEl);
+    } else if (playerEl.canPlayType("application/vnd.apple.mpegurl")) {
+      playerEl.src = d.direct_url;
+    }
+  }
 
   postEl.querySelectorAll(".format").forEach((f) => {
     const pick = () => {

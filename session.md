@@ -12,7 +12,9 @@ Last updated: 2026-12-17
   Phase 7 (7.1-7.3 gallery path), Phase 8 (8.1-8.4 registry maintenance),
   Phase 9 (9.1-9.4 hardening), and the security UI directive adapted for this codebase
   (startup lock, secure delete, clear history).
-- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled).
+- Phase 5.2 done: bundled hls.js (light build, ~390 KB) in `src/ui/hls.min.js`; `renderPost`
+  plays `.m3u8` through hls.js when `Hls.isSupported()`, falls back to native HLS on
+  Safari/WebKit. No file is written to the download dir during playback.
 - Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
 ## Demo
@@ -31,6 +33,7 @@ Last updated: 2026-12-17
 | `b176a92` | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
 | `c5c50a1` | 8.1-8.4 registry edit + hot reload, drift warning, one-click yt-dlp update + launch check, family fallback with served host log |
 | `2dedf86` | 9.1-9.4 restart recovery for queue and crawl, failure taxonomy, disk-low pause + auto resume, error surfaces |
+| Phase 5.2 commit | bundled hls.js light build and wired HLS playback in the Post pane |
 | Security commit | security UI directive adapted: startup password lock, secure delete of selected download files, clear history |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
