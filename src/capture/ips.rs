@@ -164,6 +164,41 @@ pub fn apply_thumb_rule(url: &str, rule: &str) -> String {
     }
 }
 
+/// ImageTwist: thumb `https://imgNNN.imagetwist.com/th/<dir>/<hash>.jpg` ->
+/// original `https://imgNNN.imagetwist.com/i/<dir>/<hash>.jpg/<viewer file>`.
+/// The viewer link is `https://imagetwist.com/<code>/<viewer file>`; the file
+/// name after the last `/` is required by the image host. Without a viewer
+/// link the `/th/` -> `/i/` swap still runs, but the host may serve its error
+/// image.
+pub fn imagetwist_original(thumb: &str, viewer: Option<&str>) -> Option<String> {
+    let u = reqwest::Url::parse(thumb.trim()).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    if host != "imagetwist.com" && !host.ends_with(".imagetwist.com") {
+        return None;
+    }
+    let path = u.path();
+    let idx = path.find("/th/")?;
+    let mut out = format!(
+        "{}://{}{}/i/{}",
+        u.scheme(),
+        u.host_str()?,
+        &path[..idx],
+        &path[idx + "/th/".len()..]
+    );
+    if let Some(v) = viewer {
+        if let Ok(vu) = reqwest::Url::parse(v.trim()) {
+            let vhost = vu.host_str().unwrap_or("").to_ascii_lowercase();
+            if vhost == "imagetwist.com" || vhost.ends_with(".imagetwist.com") {
+                if let Some(name) = vu.path().rsplit('/').find(|s| !s.is_empty()) {
+                    out.push('/');
+                    out.push_str(name);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// One final image candidate for the Post pane and the DB.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImageCandidate {
@@ -190,7 +225,12 @@ pub async fn finalize_images(
         if original.is_empty() {
             continue;
         }
-        let stripped = apply_thumb_rule(&original, thumb_rule);
+        let stripped = if thumb_rule == "imagetwist" {
+            imagetwist_original(&original, img.lightbox.as_deref())
+                .unwrap_or_else(|| original.clone())
+        } else {
+            apply_thumb_rule(&original, thumb_rule)
+        };
         let source = if stripped != original { "stripped" } else { "original" };
 
         if let Some(reason) = filter::check_url(&original) {
@@ -377,6 +417,37 @@ mod tests {
             apply_thumb_rule("https://cdn.test/u/a_thumb.jpg", "none"),
             "https://cdn.test/u/a_thumb.jpg"
         );
+    }
+
+    #[test]
+    fn imagetwist_thumb_rule() {
+        let thumb = "https://img252.imagetwist.com/th/80774/mr25jxhejzd1.jpg";
+        let viewer = "https://imagetwist.com/mr25jxhejzd1/05de4fd1-1b01-422c-81e5-d8ee8c027ec8.jpg";
+        assert_eq!(
+            imagetwist_original(thumb, Some(viewer)).as_deref(),
+            Some("https://img252.imagetwist.com/i/80774/mr25jxhejzd1.jpg/05de4fd1-1b01-422c-81e5-d8ee8c027ec8.jpg")
+        );
+        assert_eq!(
+            imagetwist_original(thumb, None).as_deref(),
+            Some("https://img252.imagetwist.com/i/80774/mr25jxhejzd1.jpg")
+        );
+        assert_eq!(
+            imagetwist_original(thumb, Some("https://cdn.test/a.jpg")).as_deref(),
+            Some("https://img252.imagetwist.com/i/80774/mr25jxhejzd1.jpg")
+        );
+        assert_eq!(
+            imagetwist_original(
+                "https://s10b.imagetwist.com/th/80774/szg45x95xj4l.jpg",
+                Some("https://imagetwist.com/szg45x95xj4l/Screenshot-2026-05-30-at-11.19.14AMbced976c297892f5.png")
+            )
+            .as_deref(),
+            Some("https://s10b.imagetwist.com/i/80774/szg45x95xj4l.jpg/Screenshot-2026-05-30-at-11.19.14AMbced976c297892f5.png")
+        );
+        assert_eq!(
+            imagetwist_original("https://img252.imagetwist.com/x/80774/a.jpg", Some(viewer)),
+            None
+        );
+        assert_eq!(imagetwist_original("https://cdn.test/th/a.jpg", None), None);
     }
 
     #[test]

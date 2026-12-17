@@ -100,7 +100,7 @@ fn validate(s: &Site) -> Result<()> {
     if s.poster_attr.is_empty() || s.poster_attr.iter().any(|p| p.trim().is_empty()) {
         return bad("missing poster_attr");
     }
-    if !matches!(s.thumb_rule.as_str(), "none" | "strip_suffix") {
+    if !matches!(s.thumb_rule.as_str(), "none" | "strip_suffix" | "imagetwist") {
         return bad("bad thumb_rule");
     }
     Ok(())
@@ -135,13 +135,22 @@ enabled = true
     #[test]
     fn shipped_registry_loads() {
         let sites = parse(SHIPPED).unwrap();
-        assert_eq!(sites.len(), 1);
+        assert_eq!(sites.len(), 3);
         let s = &sites["fsiblog"];
         assert_eq!(s.platform, "wp_tube");
         assert_eq!(s.family, ["fsiblog.dog", "fsiblog.com"]);
         assert_eq!(s.card_sel, "article.loop-video, div.video-item");
         assert_eq!(s.thumb_rule, "none");
         assert!(s.enabled && !s.requires_webview && s.spoiler_sel.is_empty());
+        let d = &sites["dropmms"];
+        assert_eq!(d.platform, "ips");
+        assert_eq!(d.thumb_rule, "imagetwist");
+        assert!(d.enabled && d.requires_webview);
+        let v = &sites["videmms"];
+        assert_eq!(v.platform, "ips");
+        assert_eq!(v.family, ["videmms.com", "videmms24.com"]);
+        assert_eq!(v.thumb_rule, "imagetwist");
+        assert!(v.enabled && v.requires_webview);
     }
 
     #[test]
@@ -203,7 +212,7 @@ enabled = true
         let _ = fs::remove_dir_all(&dir);
 
         let path = ensure_in(&dir).unwrap();
-        assert_eq!(parse(&fs::read_to_string(&path).unwrap()).unwrap().len(), 1);
+        assert_eq!(parse(&fs::read_to_string(&path).unwrap()).unwrap().len(), 3);
 
         fs::write(&path, "# edited\n").unwrap();
         let again = ensure_in(&dir).unwrap();

@@ -182,14 +182,44 @@ Last updated: 2026-12-17
   on dropmms these can be imagetwist viewer pages that end in `.jpg`.
 - `cf_retried` only reflects a reload done by the wait loop; the CF path was tested with a
   local state-machine test, not against a live challenge.
-- The fsiblog registry block is the only site block. IPS and other family blocks were not invented.
+- The registry now has fsiblog, dropmms, videmms. The 8 dead domains the user listed could not be added (NXDOMAIN).
+
+## ImageTwist rule and site registry (user request, 2026-12-17)
+
+- Added `thumb_rule = "imagetwist"` (registry validation accepts it). In `finalize_images`
+  the rule calls `imagetwist_original(thumb, viewer)`: it swaps `/th/` for `/i/` on an
+  `imagetwist.com` host and appends the viewer file name after `/`.
+- Live finding: on `imgNNN.imagetwist.com`, `/i/<dir>/<hash>.jpg` alone redirects to
+  `imagetwist.com/error.jpg`. `/i/<dir>/<hash>.jpg/<viewer file>` returns the original
+  (GET 200, real JPEG/PNG; checked 3 images). HEAD requests get redirected to error.jpg, so
+  the HEAD check cannot tell the correct URL from the error image.
+- Registry blocks added: `dropmms` (family dropmms.com/.net/.fun/.co, all 200 with the same
+  title) and `videmms` (family videmms.com, videmms24.com; videmms.com redirects to
+  videmms24.com). Both `platform = "ips"`, `requires_webview = true`,
+  `thumb_rule = "imagetwist"`.
+- dropmms live structure: `/latest/` is 404; `/discover-dropmms/` is the activity stream
+  (200, 27 topics page 1, 26 topics page 2, different sets) with `li.ipsStreamItem` cards,
+  title anchors under `.ipsStreamItem_title`, topic links `/topic/{id}-slug/`. Home `/` has
+  `cForumRow ipsDataItem` rows and topic cards in `div.tthumb_wrap` with posters in
+  `data-background-src`. Topic page: `a[href*="/profile/"]`, `time[datetime]`, no spoilers.
+- videmms live structure: IPS at videmms24.com with `index.php?` URLs. `/index.php?/latest/`
+  and `/index.php?/latest/page/2/` both 200 and contain the same 30 topics (no pagination
+  seen); cards are `div.tthumb_wrap` tiles. Topic page: same imagetwist images and viewer
+  anchors as dropmms, `index.php?/profile/...`, `time[datetime]`, no spoilers.
+- User list checked with Google DNS (DoH): dead (NXDOMAIN) mmsshunt.com, indianmms.hot,
+  mmschatter.com, bollywoodleaks.net, desimmms.fun, xlocak.com, fanmms.in,
+  indiansoftxx.com. Only videmms.com was live. Dead domains were not added.
+- Both new site blocks stored in `registry/sites.toml`; listing selectors verified only by
+  HTTP probes, crawl not run against them.
+- Tests: `cargo test` 71 passed, 1 failed (`ensure_in_copies_once_and_keeps_edits` expected
+  1 shipped site); fixed the count to 3 and reran `cargo test --lib registry::`: 7 passed.
 
 ## Next steps
 
 1. Open the app window and check Browse, Post, Downloads and the capture webview by eye;
    run one real capture on dropmms and fix faults.
-2. Ask the user for the IPS registry block (card selectors, families) and for a rule for
-   imagetwist `/th/` -> `/i/` originals, or confirm the spec stays as is.
+2. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
+   real crawl in Phase 8.
 3. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
 4. Phase 7: gallery image-set capture and native fetch download with `PartFile` + filters.
 5. Phase 8 and 9: registry hot reload, drift warning, yt-dlp update, family fallback, restart

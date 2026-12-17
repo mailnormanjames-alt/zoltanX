@@ -16,3 +16,33 @@ spoiler_sel = ""
 thumb_rule = "none"
 requires_webview = false
 enabled = true
+
+[[site]]
+name = "dropmms"
+family = ["dropmms.com", "dropmms.net", "dropmms.fun", "dropmms.co"]
+platform = "ips"
+content_type = "mixed"
+listing = "/discover-dropmms/?page={n}"
+card_sel = "li.ipsStreamItem, .ipsStreamItem"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a[href*=\"/topic/\"]"
+pagination = "a[rel=next], .ipsPagination_next"
+spoiler_sel = "[data-role=\"spoilerToggle\"], .ipsSpoiler"
+thumb_rule = "imagetwist"
+requires_webview = true
+enabled = true
+
+[[site]]
+name = "videmms"
+family = ["videmms.com", "videmms24.com"]
+platform = "ips"
+content_type = "mixed"
+listing = "/index.php?/latest/page/{n}/"
+card_sel = "li.ipsStreamItem, div.tthumb_wrap"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a[href*=\"/topic/\"]"
+pagination = "a[rel=next], .ipsPagination_next"
+spoiler_sel = "[data-role=\"spoilerToggle\"], .ipsSpoiler"
+thumb_rule = "imagetwist"
+requires_webview = true
+enabled = true
