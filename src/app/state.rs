@@ -29,4 +29,6 @@ pub struct AppState {
     pub limiter: Arc<DownloadLimiter>,
     /// Pause/cancel flags for downloads that are running now.
     pub download_ctl: Mutex<HashMap<i64, Arc<DownloadCtl>>>,
+    /// Set by Esc / cancel_capture; the webview capture loop checks it.
+    pub capture_cancel: Arc<AtomicBool>,
 }

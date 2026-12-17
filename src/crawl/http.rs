@@ -171,10 +171,43 @@ impl Http {
     }
 
     /// GET a URL as bytes (posters and later media).
-    #[allow(dead_code)] // used by the poster command (Phase 2)
     pub async fn get_bytes(&self, url: &str, referer: Option<&str>) -> Result<BytesResponse> {
         let (status, url, bytes) = self.fetch_raw(url, referer).await?;
         Ok(BytesResponse { status, url, bytes })
+    }
+
+    /// HEAD a URL with the same per-host pacing. Used by the IPS capture to
+    /// verify a stripped thumb URL; the body is not read.
+    pub async fn head(&self, url: &str, referer: Option<&str>) -> Result<u16> {
+        let parsed = Url::parse(url).map_err(|e| ZError::Http(format!("url {url}: {e}")))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| ZError::Http(format!("url {url} has no host")))?
+            .to_string();
+        let _host_permit = self.pacer.enter(&host).await;
+        let _global_permit = self
+            .global
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| ZError::Http("global semaphore closed".into()))?;
+        let mut req = self.client.head(parsed);
+        if let Some(r) = referer {
+            req = req.header(reqwest::header::REFERER, r);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ZError::Http(format!("head {url}: {e}")))?;
+        Ok(resp.status().as_u16())
+    }
+
+    /// Put one `name=value; Path=...` cookie into the shared jar for `url`.
+    /// Used after the webview passes Cloudflare (step 6.4).
+    pub fn store_cookie_str(&self, cookie: &str, url: &str) {
+        if let Ok(parsed) = Url::parse(url) {
+            self.jar.add_cookie_str(cookie, &parsed);
+        }
     }
 }
 
@@ -182,6 +215,7 @@ impl Http {
 mod tests {
     use super::*;
     use reqwest::cookie::CookieStore;
+    use std::sync::Arc;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;

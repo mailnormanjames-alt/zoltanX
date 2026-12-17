@@ -56,6 +56,7 @@ pub fn run() {
                 post_details: Mutex::new(std::collections::HashMap::new()),
                 limiter: std::sync::Arc::new(download::DownloadLimiter::new()),
                 download_ctl: Mutex::new(std::collections::HashMap::new()),
+                capture_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             });
 
             Ok(())
@@ -80,6 +81,10 @@ pub fn run() {
             app::media::cancel_download,
             app::media::resume_download,
             app::media::cleanup_parts,
+            app::capture_cmds::open_capture_window,
+            app::capture_cmds::capture_page,
+            app::capture_cmds::cancel_capture,
+            app::capture_cmds::export_capture_cookies,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -293,6 +293,101 @@ button.danger:hover {
   display: none;
 }
 
+/* ---- capture bar (Phase 6) ---- */
+.capture-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.capture-bar input {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font: inherit;
+  outline: none;
+}
+
+.capture-bar input:focus {
+  border-color: var(--accent);
+}
+
+#capture-url {
+  flex: 1;
+  min-width: 180px;
+  max-width: 520px;
+}
+
+#capture-page {
+  width: 58px;
+}
+
+.cap-note {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capture-result {
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  max-height: 190px;
+  overflow-y: auto;
+  flex: none;
+}
+
+.capture-result .cap-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.capture-result .cap-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.capture-result .cap-imgs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.capture-result .chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capture-result .chip.rejected {
+  border-color: rgba(255, 93, 93, 0.6);
+  color: var(--bad);
+}
+
+.capture-result .chip.eligible {
+  border-color: rgba(62, 207, 142, 0.45);
+  color: var(--ok);
+}
+
 /* ---- post pane ---- */
 .post-wrap {
   flex: 1;

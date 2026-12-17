@@ -200,8 +200,15 @@ pub async fn resolve_post(
             let yt = sidecar::binary_path(sidecar::YT_DLP);
             let embed_for_task = embed.url.clone();
             let referer = url.clone();
+            let jar = crate::app::capture_cmds::cookies_path(&app.data_dir);
+            let cookies = if jar.is_file() { Some(jar) } else { None };
             let res = tokio::task::spawn_blocking(move || {
-                resolve::resolve_with_yt_dlp(&yt, &embed_for_task, &referer, None)
+                resolve::resolve_with_yt_dlp(
+                    &yt,
+                    &embed_for_task,
+                    &referer,
+                    cookies.as_deref(),
+                )
             })
             .await
             .map_err(|e| format!("resolve task: {e}"))?;
@@ -395,6 +402,8 @@ struct DownloadJob {
     host: String,
     expected_s: Option<i64>,
     filesize: Option<i64>,
+    /// Exported webview cookie jar, when one exists.
+    cookies: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize)]
@@ -466,13 +475,14 @@ fn spawn_job(handle: tauri::AppHandle, job: DownloadJob) {
         let ctl_run = ctl.clone();
         let prog_handle = handle.clone();
         let job_total = job.filesize;
+        let job_cookies = job.cookies.clone();
 
         let outcome = tokio::task::spawn_blocking(move || {
             let spec = RunSpec {
                 yt_dlp: &yt,
                 url: &url,
                 referer: &referer,
-                cookies: None,
+                cookies: job_cookies.as_deref(),
                 final_path: &path,
             };
             runner::run_controlled(
@@ -688,6 +698,7 @@ pub fn start_download(
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".into());
+    let jar = crate::app::capture_cmds::cookies_path(&app.data_dir);
     let job = DownloadJob {
         id: download.id,
         url,
@@ -696,6 +707,7 @@ pub fn start_download(
         host,
         expected_s: duration.or(post_duration),
         filesize,
+        cookies: if jar.is_file() { Some(jar) } else { None },
     };
     if let Ok(mut m) = app.download_ctl.lock() {
         m.insert(download.id, Arc::new(DownloadCtl::default()));
@@ -779,6 +791,7 @@ pub fn resume_download(
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".into());
 
+    let jar = crate::app::capture_cmds::cookies_path(&app.data_dir);
     let job = DownloadJob {
         id,
         url,
@@ -787,6 +800,7 @@ pub fn resume_download(
         host,
         expected_s,
         filesize: download.bytes_total,
+        cookies: if jar.is_file() { Some(jar) } else { None },
     };
     if let Ok(mut m) = app.download_ctl.lock() {
         m.insert(id, Arc::new(DownloadCtl::default()));

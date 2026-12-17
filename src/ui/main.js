@@ -16,6 +16,14 @@ const postEl = document.querySelector("#post");
 const dlListEl = document.querySelector("#dl-list");
 const dlCountEl = document.querySelector("#dl-count");
 const cleanupBtn = document.querySelector("#cleanup-btn");
+const captureUrlEl = document.querySelector("#capture-url");
+const capturePageEl = document.querySelector("#capture-page");
+const openCaptureBtn = document.querySelector("#open-capture");
+const captureBtn = document.querySelector("#capture-btn");
+const captureNoteEl = document.querySelector("#capture-note");
+const captureResultEl = document.querySelector("#capture-result");
+let captureOpen = false;
+let capturing = false;
 
 let posts = [];
 let crawling = false;
@@ -345,6 +353,87 @@ async function cancelCrawl() {
   } catch (e) {
     setStatus(`cancel failed: ${e}`);
   }
+}
+
+// ---------- IPS capture (Phase 6) ----------
+async function openCaptureWindow() {
+  const url = captureUrlEl.value.trim();
+  if (!url) {
+    setStatus("paste a forum topic URL first");
+    return;
+  }
+  const page = Math.max(1, parseInt(capturePageEl.value, 10) || 1);
+  try {
+    await invoke("open_capture_window", {
+      url,
+      site: siteSelect.value || null,
+      page,
+    });
+    captureOpen = true;
+    captureBtn.disabled = false;
+    captureNoteEl.textContent =
+      "Webview opened with a saved profile. Pass Cloudflare or log in there, then press Capture page.";
+    setStatus("capture webview opened");
+  } catch (e) {
+    setStatus(`capture window failed: ${e}`);
+  }
+}
+
+async function runCapture() {
+  if (capturing) return;
+  if (!captureOpen) {
+    setStatus("open the forum page in the webview first");
+    return;
+  }
+  capturing = true;
+  captureBtn.disabled = true;
+  captureNoteEl.textContent = "Waiting for the page (Esc cancels)…";
+  setStatus("capturing page…");
+  try {
+    const out = await invoke("capture_page", { site: siteSelect.value || null });
+    renderCaptureResult(out);
+    setStatus(
+      `captured · ${out.images.length} image(s) · ${out.spoilers_clicked} spoiler(s) opened · ${out.cookies_exported} cookie(s)`
+    );
+    if (out.stored) await refreshPosts();
+  } catch (e) {
+    captureNoteEl.textContent = `capture failed: ${e}`;
+    setStatus(`capture failed: ${e}`);
+  } finally {
+    capturing = false;
+    captureBtn.disabled = false;
+  }
+}
+
+function renderCaptureResult(out) {
+  captureResultEl.hidden = false;
+  const images = (out.images || [])
+    .map((img) => {
+      const name = String(img.url).split("/").pop() || img.url;
+      return `<span class="chip ${escapeHtml(img.state)}" title="${escapeHtml(img.url)}${
+        img.reason ? " — " + escapeHtml(img.reason) : ""
+      }">${escapeHtml(name)}${
+        img.reason ? " · " + escapeHtml(img.reason) : " · " + escapeHtml(img.source)
+      }</span>`;
+    })
+    .join("");
+  const embeds = (out.embeds || [])
+    .map((e) => `<span class="chip" title="${escapeHtml(e)}">${escapeHtml(e)}</span>`)
+    .join("");
+  captureResultEl.innerHTML = `
+    <div class="cap-title">${escapeHtml(out.title || "(no title)")}${
+      out.stored ? ` · saved as post #${out.post_id}` : " · not saved (site not in registry)"
+    }${out.cf_retried ? " · Cloudflare retry used" : ""}</div>
+    <div class="cap-meta">
+      <span>${escapeHtml(out.url)}</span>
+      <span>author: ${escapeHtml(out.author || "—")}</span>
+      <span>posted: ${escapeHtml(out.posted_at || "—")}</span>
+      <span>spoilers: ${out.spoilers_clicked}</span>
+      <span>cookies: ${out.cookies_exported}</span>
+    </div>
+    <div class="cap-imgs">${images || '<span class="chip">no images captured</span>'}${
+      embeds ? " " + embeds : ""
+    }</div>`;
 }
 
 // ---------- Post pane (Phase 3 + Phase 5) ----------
@@ -731,7 +820,18 @@ window.addEventListener("resize", () => {
 });
 crawlBtn.addEventListener("click", () => startCrawl());
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") cancelCrawl();
+  if (e.key !== "Escape") return;
+  if (capturing) {
+    invoke("cancel_capture").catch(() => {});
+    captureNoteEl.textContent = "cancelling capture…";
+  } else {
+    cancelCrawl();
+  }
+});
+openCaptureBtn.addEventListener("click", () => openCaptureWindow());
+captureBtn.addEventListener("click", () => runCapture());
+captureUrlEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") openCaptureWindow();
 });
 cleanupBtn.addEventListener("click", async () => {
   try {

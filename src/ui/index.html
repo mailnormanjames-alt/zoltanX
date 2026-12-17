@@ -27,6 +27,14 @@
         <span id="elapsed">0:00</span>
       </div>
       <section id="browse-pane" class="pane active">
+        <div class="capture-bar">
+          <input id="capture-url" type="url" placeholder="Forum topic URL (https://…)" />
+          <input id="capture-page" type="number" min="1" value="1" title="Topic page" />
+          <button id="open-capture" type="button">Open in webview</button>
+          <button id="capture-btn" type="button" disabled>Capture page</button>
+          <span id="capture-note" class="cap-note">IPS path: open the topic in the webview, pass Cloudflare, then capture.</span>
+        </div>
+        <div id="capture-result" class="capture-result" hidden></div>
         <div id="grid" class="grid" tabindex="0"></div>
       </section>
       <section id="post-pane" class="pane">
