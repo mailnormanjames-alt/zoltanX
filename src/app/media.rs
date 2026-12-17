@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -177,18 +178,43 @@ fn kind_label(kind: HostKind) -> &'static str {
     }
 }
 
-/// Map yt-dlp and fetch errors to the failure names in PROJECT.md §15.
-fn map_resolve_error(raw: String) -> String {
+/// Step 9.2: normalize raw error text to the failure names in PROJECT.md §15
+/// (`blocked by Cloudflare`, `extractor outdated`, `insufficient space`,
+/// `expired`, `truncated`). Other text is returned unchanged.
+pub fn normalize_reason(raw: &str) -> String {
     let l = raw.to_ascii_lowercase();
+    if l.contains("cloudflare") || l.contains("challenge") {
+        return "blocked by Cloudflare".into();
+    }
     if l.contains("unsupported url")
         || l.contains("unable to extract")
         || l.contains("no video formats")
     {
+        return "extractor outdated".into();
+    }
+    if l.contains("insufficient space")
+        || l.contains("no space left")
+        || l.contains("disk full")
+        || l.contains("errno 28")
+    {
+        return "insufficient space".into();
+    }
+    if l.contains("403") || l.contains("forbidden") || l.contains("expired") {
+        return "expired".into();
+    }
+    if l.contains("truncated") {
+        return "truncated".into();
+    }
+    raw.to_string()
+}
+
+/// Map yt-dlp and fetch errors to the failure names in PROJECT.md §15.
+fn map_resolve_error(raw: String) -> String {
+    let normalized = normalize_reason(&raw);
+    if normalized == "extractor outdated" {
         format!("extractor outdated: {raw}")
-    } else if l.contains("cloudflare") || l.contains("challenge") {
-        "blocked by Cloudflare".to_string()
     } else {
-        raw
+        normalized
     }
 }
 
@@ -623,9 +649,18 @@ fn spawn_job(handle: tauri::AppHandle, job: DownloadJob) {
         let referer = job.referer.clone();
         let path = job.final_path.clone();
         let ctl_run = ctl.clone();
+        let ctl_pause = ctl.clone();
         let prog_handle = handle.clone();
         let job_total = job.filesize;
         let job_cookies = job.cookies.clone();
+        // Step 9.3: set when the progress check pauses for low disk space.
+        let disk_low = Arc::new(AtomicBool::new(false));
+        let disk_low_run = disk_low.clone();
+        let download_dir = job
+            .final_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| runner::default_download_dir(&app.data_dir));
 
         let outcome = tokio::task::spawn_blocking(move || {
             let spec = RunSpec {
@@ -648,6 +683,17 @@ fn spawn_job(handle: tauri::AppHandle, job: DownloadJob) {
                     let done = total
                         .map(|t| ((p.percent / 100.0) * t as f64) as i64)
                         .unwrap_or(0);
+                    // Step 9.3: pause the job when free space is below the 1.2x
+                    // rule for the bytes still to write.
+                    if let Some(t) = total {
+                        if t > done {
+                            let remaining = (t - done).max(0) as u64;
+                            if crate::download::is_disk_low(&download_dir, Some(remaining)) {
+                                disk_low_run.store(true, Ordering::Relaxed);
+                                ctl_pause.pause.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
                     {
                         if let Ok(conn) = st.conn.lock() {
                             let _ = downloads::update_progress(&conn, id, done, total);
@@ -749,7 +795,12 @@ fn spawn_job(handle: tauri::AppHandle, job: DownloadJob) {
                 if let Ok(conn) = app.conn.lock() {
                     let _ = downloads::update_progress(&conn, id, len, job.filesize);
                 }
-                set_db_state(&app, id, DownloadState::Paused, None);
+                let reason = if disk_low.load(Ordering::Relaxed) {
+                    Some("insufficient space")
+                } else {
+                    None
+                };
+                set_db_state(&app, id, DownloadState::Paused, reason);
             }
             RunEnd::Cancelled => {
                 let len = writer::part_len(&job.final_path) as i64;
@@ -759,15 +810,12 @@ fn spawn_job(handle: tauri::AppHandle, job: DownloadJob) {
                 set_db_state(&app, id, DownloadState::Failed, Some("cancelled"));
             }
             RunEnd::Failed(msg) => {
-                let lower = msg.to_ascii_lowercase();
-                let reason = if lower.contains("unsupported url") || lower.contains("unable to extract") {
-                    "extractor outdated".to_string()
-                } else if lower.contains("403") || lower.contains("forbidden") {
-                    "expired".to_string()
+                let reason = normalize_reason(&msg);
+                if reason == "insufficient space" {
+                    set_db_state(&app, id, DownloadState::Paused, Some(&reason));
                 } else {
-                    msg
-                };
-                set_db_state(&app, id, DownloadState::Failed, Some(&reason));
+                    set_db_state(&app, id, DownloadState::Failed, Some(&reason));
+                }
             }
         }
         clear_ctl(&app, id);
@@ -898,6 +946,16 @@ pub fn resume_download(
     handle: tauri::AppHandle,
     id: i64,
 ) -> Result<Download, String> {
+    resume_row(app.inner(), &handle, id)
+}
+
+/// Resume one row (command, boot queue recovery, space watcher). Gallery rows
+/// use the native fetch writer; other rows run yt-dlp from the `.part`.
+pub fn resume_row(
+    app: &AppState,
+    handle: &tauri::AppHandle,
+    id: i64,
+) -> Result<Download, String> {
     let (download, url, referer, expected_s, asset_id, kind) = {
         let conn = app
             .conn
@@ -944,7 +1002,7 @@ pub fn resume_download(
             m.insert(id, Arc::new(DownloadCtl::default()));
         }
         crate::app::gallery_cmds::spawn_image_job(
-            handle,
+            handle.clone(),
             crate::app::gallery_cmds::ImageJob {
                 id,
                 url,
@@ -982,9 +1040,89 @@ pub fn resume_download(
     if let Ok(mut m) = app.download_ctl.lock() {
         m.insert(id, Arc::new(DownloadCtl::default()));
     }
-    spawn_job(handle, job);
+    spawn_job(handle.clone(), job);
     let _ = &app;
     Ok(download)
+}
+
+/// Step 9.1: on boot, restart rows that were still queued when the app closed.
+pub fn recover_queue(handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<AppState>();
+        let ids: Vec<i64> = {
+            let Ok(conn) = app.conn.lock() else {
+                return;
+            };
+            downloads::ids_in_state(&conn, DownloadState::Queued).unwrap_or_default()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        tracing::info!(queued = ids.len(), "recovering queued downloads on boot");
+        for id in ids {
+            if let Err(e) = resume_row(app.inner(), &handle, id) {
+                tracing::warn!(id, error = %e, "queued download recover failed");
+            }
+        }
+        let _ = handle.emit("downloads-changed", ());
+    });
+}
+
+/// Step 9.3: while the app runs, resume downloads paused with reason
+/// `insufficient space` once free space is enough again.
+pub fn spawn_space_watcher(handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let app = handle.state::<AppState>();
+            let dir = runner::default_download_dir(&app.data_dir);
+            let candidates: Vec<(i64, Option<i64>)> = {
+                let Ok(conn) = app.conn.lock() else {
+                    continue;
+                };
+                let Ok(mut stmt) = conn.prepare(
+                    "SELECT id, bytes_total FROM downloads
+                     WHERE state = 'paused' AND reason = 'insufficient space'",
+                ) else {
+                    continue;
+                };
+                match stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+                }) {
+                    Ok(rows) => rows.filter_map(std::result::Result::ok).collect(),
+                    Err(_) => continue,
+                }
+            };
+            if candidates.is_empty() {
+                continue;
+            }
+            let Ok(free) = crate::download::free_space(&dir) else {
+                continue;
+            };
+            let mut resumed = false;
+            for (id, total) in candidates {
+                let enough = match total {
+                    Some(t) if t > 0 => {
+                        !crate::download::should_pause_for_space(free, t as u64)
+                    }
+                    _ => free > 0,
+                };
+                if !enough {
+                    continue;
+                }
+                match resume_row(app.inner(), &handle, id) {
+                    Ok(_) => {
+                        resumed = true;
+                        tracing::info!(id, "resumed download paused for low disk space");
+                    }
+                    Err(e) => tracing::warn!(id, error = %e, "space resume failed"),
+                }
+            }
+            if resumed {
+                let _ = handle.emit("downloads-changed", ());
+            }
+        }
+    });
 }
 
 /// Delete stale `.part` files for rows that are done or failed.
@@ -1041,6 +1179,16 @@ mod tests {
             "blocked by Cloudflare"
         );
         assert_eq!(map_resolve_error("boom".into()), "boom");
+    }
+
+    #[test]
+    fn failure_taxonomy_normalizes_known_errors() {
+        assert_eq!(normalize_reason("ERROR: Unsupported URL: x"), "extractor outdated");
+        assert_eq!(normalize_reason("blocked by cloudflare challenge"), "blocked by Cloudflare");
+        assert_eq!(normalize_reason("HTTP 403 Forbidden"), "expired");
+        assert_eq!(normalize_reason("No space left on device"), "insufficient space");
+        assert_eq!(normalize_reason("truncated"), "truncated");
+        assert_eq!(normalize_reason("boom"), "boom");
     }
 
     #[test]

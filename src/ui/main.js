@@ -11,6 +11,7 @@ const siteSelect = document.querySelector("#site-select");
 const crawlBtn = document.querySelector("#crawl-btn");
 const statusEl = document.querySelector("#status");
 const pageInfoEl = document.querySelector("#page-info");
+const resumeInfoEl = document.querySelector("#resume-info");
 const elapsedEl = document.querySelector("#elapsed");
 const postEl = document.querySelector("#post");
 const dlListEl = document.querySelector("#dl-list");
@@ -75,6 +76,38 @@ function escapeHtml(s) {
     '"': "&quot;",
     "'": "&#39;",
   })[c]);
+}
+
+// Step 9.2/9.4: one hint per failure name from PROJECT.md §15.
+function failureHint(reason) {
+  const r = String(reason || "").toLowerCase();
+  if (r.includes("cloudflare")) {
+    return "Cloudflare blocked the request. Open the capture webview, pass the check, then retry.";
+  }
+  if (r.includes("extractor outdated") || r.includes("unsupported url")) {
+    return "yt-dlp needs an update. Use Update yt-dlp.";
+  }
+  if (r.includes("expired") || r.includes("403")) {
+    return "Signed URL expired. Re-resolve the post, then retry.";
+  }
+  if (r.includes("insufficient space")) {
+    return "Disk is low. The download pauses and resumes automatically when space returns.";
+  }
+  if (r.includes("selector drift")) {
+    return "The site layout changed. Edit the registry selectors.";
+  }
+  if (r.includes("truncated")) {
+    return "Download was incomplete. Retry from the .part.";
+  }
+  if (r.includes("cancelled")) {
+    return "Cancelled. No part file was kept.";
+  }
+  return "";
+}
+
+function reasonHintHtml(reason) {
+  const hint = failureHint(reason);
+  return hint ? `<div class="mini-note">${escapeHtml(hint)}</div>` : "";
 }
 
 // ---------- panes ----------
@@ -387,6 +420,18 @@ async function startCrawl() {
     crawling = false;
     crawlBtn.disabled = false;
     await refreshPosts();
+    await refreshResumeInfo();
+  }
+}
+
+async function refreshResumeInfo() {
+  try {
+    const list = await invoke("crawl_resume_info");
+    resumeInfoEl.textContent = list.length
+      ? `Resume: ${list.map((r) => `${r.site} page ${r.page}`).join(", ")}`
+      : "";
+  } catch (e) {
+    resumeInfoEl.textContent = "";
   }
 }
 
@@ -653,7 +698,7 @@ function renderPost() {
           ${d.views != null ? `<span>${formatCount(d.views)} views</span>` : ""}
           <span>embed: ${escapeHtml(d.host_kind)}${d.direct_mp4 ? " (direct mp4)" : ""}</span>
         </div>
-        ${d.resolve_error ? `<div class="error-box">resolve failed: ${escapeHtml(d.resolve_error)}</div>` : ""}
+        ${d.resolve_error ? `<div class="error-box">resolve failed: ${escapeHtml(d.resolve_error)}${reasonHintHtml(d.resolve_error)}</div>` : ""}
         ${
           d.resolve_error && d.resolve_error.startsWith("extractor outdated")
             ? `<div class="download-row"><button id="update-ytdlp-inline" type="button" class="small">Update yt-dlp</button></div>`
@@ -953,6 +998,13 @@ function renderDownloads() {
         "reason" + (d.state === "failed" || d.state === "rejected" ? " bad" : "");
       reason.textContent = d.reason;
       main.appendChild(reason);
+      const hint = failureHint(d.reason);
+      if (hint) {
+        const h = document.createElement("div");
+        h.className = "mini-note";
+        h.textContent = hint;
+        main.appendChild(h);
+      }
     }
     row.appendChild(main);
 
@@ -1127,4 +1179,5 @@ window.addEventListener("DOMContentLoaded", async () => {
   await refreshSidecars();
   await refreshDownloads();
   await loadRegistry();
+  await refreshResumeInfo();
 });

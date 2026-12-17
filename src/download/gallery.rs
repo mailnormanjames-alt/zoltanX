@@ -14,6 +14,8 @@ use crate::download::writer::{self, PartFile};
 pub enum ImageFail {
     Cancelled,
     Paused,
+    /// Disk space is below the 1.2x rule for the remaining bytes (step 9.3).
+    PausedDisk,
     /// Bytes or dimensions failed a filter rule; no file is kept.
     Rejected(String),
     Failed(String),
@@ -152,6 +154,16 @@ pub async fn download_image(
         if let Err(reason) = check_image_bytes(&data) {
             return Err(ImageFail::Rejected(reason));
         }
+    }
+
+    // Step 9.3: do not write when free space is below the 1.2x rule for the
+    // bytes still to write. The `.part` stays for resume when space returns.
+    let dir_for_space = final_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    if crate::download::is_disk_low(&dir_for_space, Some(data.len() as u64)) {
+        return Err(ImageFail::PausedDisk);
     }
 
     let mut w = PartFile::create(final_path).map_err(|e| ImageFail::Failed(e.to_string()))?;

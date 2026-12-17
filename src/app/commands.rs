@@ -126,6 +126,25 @@ pub fn cancel_crawl(app: State<'_, AppState>) -> bool {
     true
 }
 
+/// Step 9.1: saved crawl cursors for the UI resume line.
+#[derive(Debug, Clone, Serialize)]
+pub struct CrawlResume {
+    pub site: String,
+    pub page: usize,
+}
+
+#[tauri::command]
+pub fn crawl_resume_info(app: State<'_, AppState>) -> Vec<CrawlResume> {
+    let conn = match app.conn.lock() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    paginate::list_cursors(&conn)
+        .into_iter()
+        .map(|(site, page)| CrawlResume { site, page })
+        .collect()
+}
+
 /// One row for the poster grid.
 #[derive(Debug, Clone, Serialize)]
 pub struct PostRow {

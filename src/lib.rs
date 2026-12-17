@@ -64,6 +64,10 @@ pub fn run() {
                 yt_check: Mutex::new(app::state::YtCheck::default()),
             });
 
+            // Step 9.1/9.3: recover queued downloads and watch low-disk pauses.
+            app::media::recover_queue(app.handle().clone());
+            app::media::spawn_space_watcher(app.handle().clone());
+
             // Step 8.3: launch-time yt-dlp version check, off the UI thread.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -94,6 +98,7 @@ pub fn run() {
             app::commands::list_sites,
             app::commands::crawl_site,
             app::commands::cancel_crawl,
+            app::commands::crawl_resume_info,
             app::commands::list_posts,
             app::commands::get_poster,
             app::commands::create_download,

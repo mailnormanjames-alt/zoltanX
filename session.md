@@ -9,10 +9,11 @@ Last updated: 2026-12-17
 - Done and committed: Phase 0 (0.1-0.6), Phase 1 (1.1-1.5), Phase 2 (2.1-2.4), Phase 3 (3.1-3.5),
   Phase 4 (4.1-4.8, commit `ac53882`), Phase 4 wiring (commands + Downloads pane),
   Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path),
-  Phase 7 (7.1-7.3 gallery path), Phase 8 (8.1-8.4 registry maintenance).
-- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled), Phase 9 (hardening),
-  and the later security UI directive (startup lock, secure delete, clear history) that
-  the user asked to start only after all phases are finished.
+  Phase 7 (7.1-7.3 gallery path), Phase 8 (8.1-8.4 registry maintenance),
+  Phase 9 (9.1-9.4 hardening).
+- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled).
+- Security UI directive (startup lock, secure delete, clear history) was deferred until all
+  phases finished; it is adapted for this codebase after Phase 9 (see its section).
 - Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
 ## Demo
@@ -29,7 +30,8 @@ Last updated: 2026-12-17
 | --- | --- |
 | `4cef6f2` | 6.1-6.8 IPS capture: webview profile, CF wait/retry, capture.js, spoilers, thumb rule, HEAD+lightbox, attribution, topic paging, cookie export |
 | `b176a92` | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
-| Phase 8 commit | 8.1-8.4 registry edit + hot reload, drift warning, one-click yt-dlp update + launch check, family fallback with served host log |
+| `c5c50a1` | 8.1-8.4 registry edit + hot reload, drift warning, one-click yt-dlp update + launch check, family fallback with served host log |
+| Phase 9 commit | 9.1-9.4 restart recovery for queue and crawl, failure taxonomy, disk-low pause + auto resume, error surfaces |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
@@ -228,6 +230,41 @@ Last updated: 2026-12-17
 - Phase 8 check met by tests: a dead family (and a CF challenge) falls through to the next
   member; a broken selector raises the drift warning on a known-good site.
 
+## Phase 9 hardening
+
+- **9.1 Restart recovery for queue and crawl.** Boot: `pause_active` still turns `active`
+  rows into `paused`; `recover_queue` starts rows that were left `queued` at close
+  (`downloads::ids_in_state`). Crawl: `paginate` saves a cursor `{page, next_url, referer}`
+  in the `settings` table under `crawl_cursor:<site>` after each page; the next crawl (or
+  the run after a restart) resumes at the next page. The cursor is cleared on a finished
+  listing (MissingNext), loop guard or MaxAssets; kept on cancel and MaxPages. New command
+  `crawl_resume_info`; Browse crawl bar shows `Resume: site page N`.
+- **9.2 Failure reason taxonomy.** `normalize_reason` maps raw errors to `blocked by
+  Cloudflare`, `extractor outdated`, `insufficient space`, `expired`, `truncated`.
+  Used by resolve errors and by yt-dlp and gallery download failures (stored in
+  `downloads.reason`). UI `failureHint` adds one hint line per failure name on the
+  Downloads pane and the Post error box.
+- **9.3 Disk-low pause with auto resume.** `download::should_pause_for_space` /
+  `is_disk_low` apply the 1.2x rule to the *remaining* bytes. yt-dlp progress checks free
+  space and sets the pause flag (state `paused`, reason `insufficient space`). Gallery
+  `download_image` checks before writing and returns `PausedDisk`; `Paused` keeps `.part`.
+  Disk-full error text also maps to `insufficient space` + paused. A boot task
+  `spawn_space_watcher` checks every 10 s for rows paused with `insufficient space` and
+  resumes them when free space is enough again. UI hint says it resumes automatically.
+- **9.4 Error surfaces.** Blocked (Post error box + hint + Re-resolve), outdated (Update
+  yt-dlp button on resolve error and in Sidecars), expired (hint on failed download and
+  Post Re-resolve), drift (`#drift-warning` banner + status), space (paused row reason +
+  hint + auto resume).
+- Tests: `cargo test --lib` 92 passed, 0 failed, 3 ignored, 0 warnings. New tests:
+  `crawl_resumes_after_restart_from_saved_cursor`, `disk_low_rule_uses_remaining_times_1_2`,
+  `failure_taxonomy_normalizes_known_errors`, plus `ids_in_state` check in the restart test.
+- Phase 9 check (PROJECT.md §19) status: local checks pass (listing pagination/loop guard,
+  cancel leaves no `.part`, truncation caught, restart pause/recovery, no `img.src`, drift,
+  fallback). NOT verified live or by eye: live Doodstream resolve/play/download (no live
+  post found earlier), in-app HLS playback (Phase 5.2 not built), live logged-out
+  Cloudflare forum capture (webview never opened), `_thumb` originals on all four IPS test
+  sites (several are dead). These remain open; see Open issues.
+
 ## Security UI directive (deferred by user)
 
 - User added a directive: startup password lock, secure delete of selected files, clear
@@ -240,8 +277,8 @@ Last updated: 2026-12-17
 
 ## Checks seen so far
 
-- Unit tests: 89 passed, 0 failed, 3 ignored (live fsiblog, live local download,
-  live sexsagar) after Phase 8, 0 warnings. `node --check` passes for
+- Unit tests: 92 passed, 0 failed, 3 ignored (live fsiblog, live local download,
+  live sexsagar) after Phase 9, 0 warnings. `node --check` passes for
   `src/capture/capture.js` and `src/ui/main.js`.
 - Phase 1 live check (`cargo test live_fsiblog -- --ignored --nocapture`):
   10 pages of fsiblog.dog -> 249 posts rows, 249 distinct URLs, 0 duplicates, stop MaxPages.
@@ -335,18 +372,14 @@ Last updated: 2026-12-17
 
 ## Next steps
 
-1. Phase 9: restart recovery for queue and crawl, failure taxonomy on every surface,
-   disk-low pause/resume, error surfaces (blocked, outdated, expired, drift, space); run
-   the PROJECT.md §19 check.
-2. Then adapt and build the deferred security UI directive for this codebase (plain UI +
-   Rust in `src/`, no React/Zustand/src-tauri): startup lock from a config hash, secure
-   delete, clear history.
-3. Open the app window and check Browse, Post, Downloads, Registry panel and the capture
-   webview by eye; run one real capture on dropmms and fix faults.
-4. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
+1. Build the adapted security UI directive for this codebase (see its section): startup
+   lock from `security.json`, secure delete of selected downloadable files, clear history.
+2. Open the app window and check Browse, Post, Downloads, Registry panel, lock screen and
+   the capture webview by eye; run one real capture on dropmms and fix faults.
+3. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
    real crawl.
-5. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
-6. Packaging and README.
+4. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
+5. Packaging and README.
 
 ## Notes for the next session
 

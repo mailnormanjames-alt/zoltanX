@@ -375,9 +375,30 @@ pub fn spawn_image_job(handle: tauri::AppHandle, job: ImageJob) {
                 }
                 set_db_state(&app, job.id, DownloadState::Paused, None);
             }
+            Err(ImageFail::PausedDisk) => {
+                let len = writer::part_len(&job.final_path) as i64;
+                if let Ok(conn) = app.conn.lock() {
+                    let _ = downloads::update_progress(&conn, job.id, len, None);
+                }
+                set_db_state(
+                    &app,
+                    job.id,
+                    DownloadState::Paused,
+                    Some("insufficient space"),
+                );
+            }
             Err(ImageFail::Failed(msg)) => {
-                writer::delete_part(&job.final_path);
-                set_db_state(&app, job.id, DownloadState::Failed, Some(&msg));
+                let reason = crate::app::media::normalize_reason(&msg);
+                if reason == "insufficient space" {
+                    let len = writer::part_len(&job.final_path) as i64;
+                    if let Ok(conn) = app.conn.lock() {
+                        let _ = downloads::update_progress(&conn, job.id, len, None);
+                    }
+                    set_db_state(&app, job.id, DownloadState::Paused, Some(&reason));
+                } else {
+                    writer::delete_part(&job.final_path);
+                    set_db_state(&app, job.id, DownloadState::Failed, Some(&reason));
+                }
             }
         }
         clear_ctl(&app, job.id);

@@ -10,14 +10,14 @@ use std::sync::Mutex;
 use reqwest::Url;
 use rusqlite::Connection;
 use scraper::Html;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::constants::{MAX_ASSETS, MAX_PAGES};
 use crate::crawl::http::Http;
 use crate::crawl::listing::{fetch_next_page, fetch_page, page_url};
 use crate::crawl::parse::{parse_cards, selectors, store_cards};
 use crate::db::posts;
-use crate::error::{Result, ZError};
+use crate::error::Result;
 use crate::registry::Site;
 
 /// Why the crawl loop stopped.
@@ -104,10 +104,77 @@ pub fn next_page_url(html: &str, current_url: &str, site: &Site, page_no: usize)
     None
 }
 
+/// Saved crawl position for restart recovery (step 9.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CrawlCursor {
+    page: usize,
+    next_url: Option<String>,
+    referer: Option<String>,
+}
+
+fn cursor_key(site: &str) -> String {
+    format!("crawl_cursor:{site}")
+}
+
+fn load_cursor(conn: &Mutex<Connection>, site: &str) -> Option<CrawlCursor> {
+    let c = conn.lock().unwrap_or_else(|e| e.into_inner());
+    let raw: Option<String> = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [cursor_key(site)],
+            |r| r.get(0),
+        )
+        .ok();
+    raw.and_then(|s| serde_json::from_str::<CrawlCursor>(&s).ok())
+        .filter(|c| c.page > 0)
+}
+
+fn save_cursor(conn: &Mutex<Connection>, site: &str, cursor: &CrawlCursor) {
+    let Ok(raw) = serde_json::to_string(cursor) else {
+        return;
+    };
+    let c = conn.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![cursor_key(site), raw],
+    );
+}
+
+fn clear_cursor(conn: &Mutex<Connection>, site: &str) {
+    let c = conn.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = c.execute("DELETE FROM settings WHERE key = ?1", [cursor_key(site)]);
+}
+
+/// Saved crawl cursors for the UI resume line (step 9.1).
+pub fn list_cursors(conn: &Connection) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let Ok(mut stmt) = conn
+        .prepare("SELECT key, value FROM settings WHERE key LIKE 'crawl_cursor:%' ORDER BY key")
+    else {
+        return out;
+    };
+    if let Ok(rows) = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }) {
+        for (k, v) in rows.flatten() {
+            if let Some(site) = k.strip_prefix("crawl_cursor:") {
+                if let Ok(c) = serde_json::from_str::<CrawlCursor>(&v) {
+                    if c.page > 0 {
+                        out.push((site.to_string(), c.page));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Crawl listing pages for a site, storing posts as they arrive.
 /// Stops on 50 pages, 1000 assets, a missing next page, or 3 pages in a row
 /// that add no new post URL. A page with zero captures on a known-good site
-/// raises a `selector drift` warning and keeps crawling.
+/// raises a `selector drift` warning and keeps crawling. A saved cursor from an
+/// interrupted run resumes at the next page (step 9.1).
 pub async fn crawl_site(
     http: &Http,
     conn: &Mutex<Connection>,
@@ -125,11 +192,18 @@ pub async fn crawl_site(
     let max_pages = max_pages.min(MAX_PAGES);
 
     let mut page_no = 0usize;
+    let mut run_pages = 0usize;
     let mut new_posts = 0usize;
     let mut assets = 0usize;
     let mut zero_streak = 0usize;
     let mut next_url: Option<String> = None;
     let mut referer: Option<String> = None;
+    if let Some(c) = load_cursor(conn, &site.name) {
+        page_no = c.page;
+        next_url = c.next_url;
+        referer = c.referer;
+        tracing::info!(site = %site.name, page = page_no, "resuming crawl from saved cursor");
+    }
     let mut dedup = crate::crawl::Dedup::new();
     let mut warnings: Vec<DriftWarning> = Vec::new();
     let mut served_hosts: Vec<String> = Vec::new();
@@ -137,7 +211,7 @@ pub async fn crawl_site(
     loop {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Ok(CrawlOutcome {
-                pages: page_no,
+                pages: run_pages,
                 new_posts,
                 assets,
                 stop: StopReason::Cancelled,
@@ -145,9 +219,9 @@ pub async fn crawl_site(
                 served_hosts,
             });
         }
-        if page_no >= max_pages {
+        if run_pages >= max_pages {
             return Ok(CrawlOutcome {
-                pages: page_no,
+                pages: run_pages,
                 new_posts,
                 assets,
                 stop: StopReason::MaxPages,
@@ -172,8 +246,9 @@ pub async fn crawl_site(
                     return Err(e);
                 }
                 tracing::warn!(site = %site.name, page = this_page, error = %e, "no next page");
+                clear_cursor(conn, &site.name);
                 return Ok(CrawlOutcome {
-                    pages: page_no,
+                    pages: run_pages,
                     new_posts,
                     assets,
                     stop: StopReason::MissingNext,
@@ -184,6 +259,7 @@ pub async fn crawl_site(
         };
 
         page_no = this_page;
+        run_pages += 1;
         if !served_hosts.contains(&page.served_host) {
             served_hosts.push(page.served_host.clone());
         }
@@ -271,8 +347,9 @@ pub async fn crawl_site(
             zero_streak = 0;
         }
         if zero_streak >= 3 {
+            clear_cursor(conn, &site.name);
             return Ok(CrawlOutcome {
-                pages: page_no,
+                pages: run_pages,
                 new_posts,
                 assets,
                 stop: StopReason::ZeroYieldLoop,
@@ -281,8 +358,9 @@ pub async fn crawl_site(
             });
         }
         if assets >= MAX_ASSETS {
+            clear_cursor(conn, &site.name);
             return Ok(CrawlOutcome {
-                pages: page_no,
+                pages: run_pages,
                 new_posts,
                 assets,
                 stop: StopReason::MaxAssets,
@@ -293,12 +371,23 @@ pub async fn crawl_site(
 
         match next_page_url(&page.html, &page.url, site, page_no) {
             Some(u) => {
+                // Step 9.1: persist the cursor so the next launch / crawl resumes here.
+                save_cursor(
+                    conn,
+                    &site.name,
+                    &CrawlCursor {
+                        page: page_no,
+                        next_url: Some(u.clone()),
+                        referer: Some(page.url.clone()),
+                    },
+                );
                 referer = Some(page.url.clone());
                 next_url = Some(u);
             }
             None => {
+                clear_cursor(conn, &site.name);
                 return Ok(CrawlOutcome {
-                    pages: page_no,
+                    pages: run_pages,
                     new_posts,
                     assets,
                     stop: StopReason::MissingNext,
@@ -523,6 +612,12 @@ mod tests {
         let first = crawl_site(&http, &shared, &site, 1, None, None).await.unwrap();
         assert_eq!(first.new_posts, 1);
         assert!(first.warnings.is_empty());
+        // Drop the saved cursor so this run starts fresh at page 1.
+        shared
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM settings", [])
+            .unwrap();
 
         // Break the card selector: the page now parses zero cards.
         site.card_sel = "article.card-that-does-not-exist".into();
@@ -565,6 +660,49 @@ mod tests {
         let http = Http::new().unwrap();
         let out = crawl_site(&http, &shared, &site, 2, None, None).await.unwrap();
         assert!(out.warnings.is_empty());
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Step 9.1: an interrupted crawl resumes from its saved cursor after a
+    /// restart, and clears the cursor when the listing ends.
+    #[tokio::test]
+    async fn crawl_resumes_after_restart_from_saved_cursor() {
+        let host = spawn_server(|p| (p <= 4).then(|| card_html(p)));
+        let site = site_with_host(&host);
+        let (dir, conn) = temp_db("resume");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+
+        let first = crawl_site(&http, &shared, &site, 2, None, None).await.unwrap();
+        assert_eq!((first.pages, first.new_posts), (2, 2));
+        assert_eq!(first.stop, StopReason::MaxPages);
+        assert_eq!(
+            list_cursors(&shared.lock().unwrap()),
+            vec![("fsiblog".to_string(), 2)]
+        );
+
+        // Simulated restart: same DB, the next crawl starts at page 3.
+        let second = crawl_site(&http, &shared, &site, 2, None, None).await.unwrap();
+        assert_eq!((second.pages, second.new_posts), (2, 2));
+        assert_eq!(second.stop, StopReason::MaxPages);
+        assert_eq!(
+            list_cursors(&shared.lock().unwrap()),
+            vec![("fsiblog".to_string(), 4)]
+        );
+
+        // Third run reaches page 5 (404): MissingNext and the cursor is cleared.
+        let third = crawl_site(&http, &shared, &site, 2, None, None).await.unwrap();
+        assert_eq!(third.stop, StopReason::MissingNext);
+        assert_eq!(third.pages, 0);
+        assert!(list_cursors(&shared.lock().unwrap()).is_empty());
+        let total: i64 = shared
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM posts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 4);
+
         drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
     }

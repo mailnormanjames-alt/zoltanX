@@ -89,6 +89,25 @@ pub enum SpaceVerdict {
     Insufficient { free: u64, needed: u64 },
 }
 
+/// Step 9.3: true when free space is below 1.2x the bytes still to write.
+/// Using the remaining bytes (not the full size) avoids pausing near the end
+/// of a healthy download.
+pub fn should_pause_for_space(free: u64, remaining: u64) -> bool {
+    remaining > 0 && free < required_space(remaining)
+}
+
+/// Read free space from `dir` and apply `should_pause_for_space`. An unknown
+/// remaining size never pauses.
+pub fn is_disk_low(dir: &Path, remaining: Option<u64>) -> bool {
+    let Some(rem) = remaining else {
+        return false;
+    };
+    match free_space(dir) {
+        Ok(free) => should_pause_for_space(free, rem),
+        Err(_) => false,
+    }
+}
+
 /// Hard stop when free space is below filesize × 1.2.
 pub fn check_space(dir: &Path, filesize_bytes: Option<u64>) -> Result<SpaceVerdict> {
     let Some(size) = filesize_bytes else {
@@ -111,6 +130,18 @@ mod tests {
     fn required_space_is_filesize_times_1_2() {
         assert_eq!(required_space(1000), 1200);
         assert_eq!(required_space(0), 0);
+    }
+
+    #[test]
+    fn disk_low_rule_uses_remaining_times_1_2() {
+        assert!(should_pause_for_space(1000, 1000));
+        assert!(should_pause_for_space(1199, 1000));
+        assert!(!should_pause_for_space(1200, 1000));
+        assert!(!should_pause_for_space(0, 0));
+        let dir = std::env::temp_dir().join(format!("zoltan-low-{}", std::process::id()));
+        assert!(!is_disk_low(&dir, None));
+        assert!(is_disk_low(&dir, Some(u64::MAX / 4)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

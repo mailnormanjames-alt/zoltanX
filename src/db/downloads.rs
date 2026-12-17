@@ -172,6 +172,17 @@ pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
     Ok(changed > 0)
 }
 
+/// Ids of rows in one state, oldest first (step 9.1 boot queue recovery).
+pub fn ids_in_state(conn: &Connection, state: DownloadState) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM downloads WHERE state = ?1 ORDER BY id")?;
+    let rows = stmt.query_map(params![state.as_str()], |r| r.get::<_, i64>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 /// Step 4.7: on restart, `active` rows return to `paused` so they can be
 /// resumed from their existing `.part`. Returns the number of rows changed.
 pub fn pause_active(conn: &Connection) -> Result<usize> {
@@ -286,6 +297,9 @@ mod tests {
         assert_eq!(get(&conn, queued.id).unwrap().unwrap().state, DownloadState::Queued);
         // A second boot changes nothing.
         assert_eq!(pause_active(&conn).unwrap(), 0);
+        // Queue recovery finds the still-queued row only.
+        assert_eq!(ids_in_state(&conn, DownloadState::Queued).unwrap(), vec![queued.id]);
+        assert!(ids_in_state(&conn, DownloadState::Active).unwrap().is_empty());
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
