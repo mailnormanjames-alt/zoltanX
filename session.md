@@ -8,10 +8,10 @@ Last updated: 2026-12-17
 - Spec: `project.md`.
 - Done and committed: Phase 0 (0.1-0.6), Phase 1 (1.1-1.5), Phase 2 (2.1-2.4), Phase 3 (3.1-3.5),
   Phase 4 (4.1-4.8, commit `ac53882`), Phase 4 wiring (commands + Downloads pane),
-  Phase 5.1 and 5.3 (Post pane and `<video>` player).
-- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled), Phase 6 (IPS webview path),
-  Phase 7 (gallery path), Phase 8 (registry maintenance), Phase 9 (hardening and packaging).
-- Worktree: only `Read.txt` modified (on purpose) after the latest commit.
+  Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path).
+- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled), Phase 7 (gallery path),
+  Phase 8 (registry maintenance), Phase 9 (hardening and packaging).
+- Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
 ## Demo
 
@@ -25,6 +25,7 @@ Last updated: 2026-12-17
 
 | Commit | Step |
 | --- | --- |
+| `4cef6f2` | 6.1-6.8 IPS capture: webview profile, CF wait/retry, capture.js, spoilers, thumb rule, HEAD+lightbox, attribution, topic paging, cookie export |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
@@ -72,10 +73,67 @@ Last updated: 2026-12-17
 - `AppState` now holds the resolve cache, post detail cache, `DownloadLimiter`, and per-download
   pause/cancel flags.
 
+## Phase 6 capture path (commit `4cef6f2`)
+
+- `src/capture/capture.js`: injected into the capture webview. Functions:
+  `window.__zoltanCapture.pageState()` (readyState + Cloudflare marker),
+  `openSpoilers()` (`[data-role="spoilerToggle"], .ipsSpoiler`: scrollIntoView + click in one
+  batch), `capture()` (embeds from `.ipsEmbed iframe`, `iframe[src]`, `video[src]`,
+  `video source[src]`; images from `img[data-src]`, `img[data-orig-file]`, `a[href]` image
+  links; attribution `a[href*="/profile/"]` + `time[datetime]`). Never reads `img.src`.
+  Cloudflare markers: title "Just a moment" / "Attention Required" / "Checking your
+  browser", `#challenge-form`, `#cf-challenge-running`, `#cf-please-wait`,
+  `.cf-browser-verification`, iframe from `challenges.cloudflare.com`.
+- `src/capture/ips.rs`: `CfWait` state machine (poll while loading/challenging; after
+  `MAX_CF_POLLS` challenges reload once; still challenging -> `blocked by Cloudflare`),
+  `decode_eval_result`, `parse_capture`, `parse_page_state`, `apply_thumb_rule`
+  (`name_thumb.jpg` -> `name.jpg` for `strip_suffix`), `finalize_images` (URL filter, HEAD
+  verify paced, 404 -> lightbox URL then HEAD, else rejected with `http 404`),
+  `topic_page_url` (`/page/{n}/`), `clean_attr`.
+- `src/capture/cookies.rs`: Netscape cookie file writer and `name=value; Domain=..; Path=..`
+  jar strings.
+- `src/app/capture_cmds.rs` commands:
+  - `open_capture_window(url, site, page)` -> webview label `capture` with persistent profile
+    at `<app data>/webview-profile`, injected capture.js, http/https only, page > 1 uses
+    `/page/{n}/`. Navigates an existing capture window instead of making a second one.
+  - `capture_page(site)` -> waits for load with CF wait/retry, opens spoilers, runs capture,
+    exports cookies to `<app data>/cookies.txt` and the native HTTP jar, finalizes images,
+    stores post + inline/video assets when `site` is in the registry, returns `CaptureOutcome`
+    (title, author, posted_at, embeds, images with state/reason/source, spoilers_clicked,
+    cookies_exported, cf_retried, stored, post_id).
+  - `cancel_capture()` -> Esc stops the wait loop; this path never creates a `.part`.
+  - `export_capture_cookies(url)` -> standalone cookie export.
+- `src/crawl/http.rs`: added `head(url, referer)` with the same host pacing, and
+  `store_cookie_str(cookie, url)` for the shared reqwest jar.
+- `src/app/media.rs`: resolve and download now pass `--cookies <app data>/cookies.txt` to
+  yt-dlp when that file exists.
+- UI: Browse pane has a capture bar (URL input, page number, Open in webview, Capture page)
+  and a result strip showing title, author, posted time, saved post id, spoiler/cookie
+  counts, image chips (eligible/rejected with reason) and embeds. Esc cancels a running
+  capture.
+
+### Live probe of dropmms (manual curl, 2026-12-17)
+
+- `https://dropmms.com/` and a topic page return 200 with the desktop UA; no Cloudflare
+  challenge on these requests. Home page lists topics as `/topic/{id}-{slug}/`.
+- Topic page has `a[href*="/profile/"]` author links and `<time datetime='...'>`, so
+  attribution is present.
+- Images in that topic are `img.ipsImage` with `data-src=https://imgNNN.imagetwist.com/th/...`
+  (imagetwist thumbs) wrapped in `a[href="https://imagetwist.com/<id>/<file>.jpg"]` (viewer
+  page, not the image file). No `_thumb` suffix, no `ipsSpoiler` or
+  `data-role="spoilerToggle"` on that topic.
+- So the Phase 6 check "logged-out dropmms topic yields originals not thumbs" is NOT met:
+  the spec `strip_suffix` rule does not apply to imagetwist thumbs, and no imagetwist rule
+  exists in the spec or registry. No rule was invented.
+- No IPS registry block exists yet (no card selectors in spec), so `capture_page` with
+  `site = "fsiblog"` would store a post under fsiblog; with an unknown/missing site it
+  returns the capture to the UI and writes no rows.
+
 ## Checks seen so far
 
-- Unit tests: 59 passed, 0 failed, 2 ignored (live fsiblog, live local download) after the
-  wiring, 0 warnings.
+- Unit tests: 71 passed, 0 failed, 2 ignored (live fsiblog, live local download) after
+  Phase 6, 0 warnings. `node --check` passes for `src/capture/capture.js` and
+  `src/ui/main.js`.
 - Phase 1 live check (`cargo test live_fsiblog -- --ignored --nocapture`):
   10 pages of fsiblog.dog -> 249 posts rows, 249 distinct URLs, 0 duplicates, stop MaxPages.
   Spec expected 180 posts (18 per page). The live site now gives 32 cards per page with
@@ -114,15 +172,25 @@ Last updated: 2026-12-17
   some hosts may refuse playback.
 - Downloads also use yt-dlp with no cookies jar export (Phase 6.4) and no retry on signed URL
   403 beyond the error reason `expired`.
-- Phase 2 and Post/Downloads UI were never opened in the real window.
+- Phase 2 and Post/Downloads UI were never opened in the real window. The capture webview
+  and its commands were not run in the app either; only Rust unit tests and a manual curl
+  probe of dropmms were done.
+- Capture script returns data through `eval_with_callback` polling instead of remote Tauri
+  IPC. The webview is a remote origin, and Tauri v2 remote IPC would need a remote
+  capability entry for every forum domain.
+- capture.js also adds `a[href]` links that end in an image extension as image candidates;
+  on dropmms these can be imagetwist viewer pages that end in `.jpg`.
+- `cf_retried` only reflects a reload done by the wait loop; the CF path was tested with a
+  local state-machine test, not against a live challenge.
 - The fsiblog registry block is the only site block. IPS and other family blocks were not invented.
 
 ## Next steps
 
-1. Open the app window and check Browse, Post, Downloads by eye; fix layout faults.
-2. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
-3. Phase 6: webview with persistent profile, CF challenge wait/retry, capture.js, cookie jar
-   export for yt-dlp, spoiler clicker, attribution, topic pagination (needs IPS registry block).
+1. Open the app window and check Browse, Post, Downloads and the capture webview by eye;
+   run one real capture on dropmms and fix faults.
+2. Ask the user for the IPS registry block (card selectors, families) and for a rule for
+   imagetwist `/th/` -> `/i/` originals, or confirm the spec stays as is.
+3. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
 4. Phase 7: gallery image-set capture and native fetch download with `PartFile` + filters.
 5. Phase 8 and 9: registry hot reload, drift warning, yt-dlp update, family fallback, restart
    recovery for queue and crawl, failure taxonomy on every surface, disk-low pause/resume,
