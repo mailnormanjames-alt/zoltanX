@@ -78,18 +78,13 @@ pub struct CrawlReport {
     pub new_posts: usize,
     pub assets: usize,
     pub stop: String,
+    /// Step 8.2: selector drift warnings raised during this crawl.
+    pub warnings: Vec<paginate::DriftWarning>,
 }
 
 #[tauri::command]
 pub fn list_sites(app: State<'_, AppState>) -> Vec<String> {
-    let mut names: Vec<String> = app
-        .sites
-        .values()
-        .filter(|s| s.enabled)
-        .map(|s| s.name.clone())
-        .collect();
-    names.sort();
-    names
+    app.enabled_site_names()
 }
 
 #[tauri::command]
@@ -100,9 +95,7 @@ pub async fn crawl_site(
     max_pages: Option<usize>,
 ) -> Result<CrawlReport, String> {
     let site = app
-        .sites
-        .get(&name)
-        .cloned()
+        .site(&name)
         .ok_or_else(|| format!("unknown site: {name}"))?;
     app.cancel.store(false, Ordering::Relaxed);
     let emit = |p: PageProgress| {
@@ -123,6 +116,7 @@ pub async fn crawl_site(
         new_posts: outcome.new_posts,
         assets: outcome.assets,
         stop: format!("{:?}", outcome.stop).to_lowercase(),
+        warnings: outcome.warnings,
     })
 }
 

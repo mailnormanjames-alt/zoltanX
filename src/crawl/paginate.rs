@@ -1,17 +1,20 @@
 //! Listing pagination (step 1.4): follow the registry next control or the
 //! `/page/{n}/` template, and stop on the guard limits.
+//!
+//! Phase 8: drift warning on zero captures for a known-good site (8.2),
+//! family fallback and served host logging (8.4).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use reqwest::Url;
-use serde::Serialize;
 use rusqlite::Connection;
 use scraper::Html;
+use serde::Serialize;
 
 use crate::constants::{MAX_ASSETS, MAX_PAGES};
 use crate::crawl::http::Http;
-use crate::crawl::listing::{fetch_page, page_url};
+use crate::crawl::listing::{fetch_next_page, fetch_page, page_url};
 use crate::crawl::parse::{parse_cards, selectors, store_cards};
 use crate::db::posts;
 use crate::error::{Result, ZError};
@@ -27,6 +30,17 @@ pub enum StopReason {
     Cancelled,
 }
 
+/// Step 8.2: the page loaded but the card selector captured nothing on a
+/// site that is known good (already produced posts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DriftWarning {
+    pub site: String,
+    pub page: usize,
+    pub url: String,
+    pub reason: String,
+    pub detail: String,
+}
+
 /// Progress sent to the UI after each parsed page.
 #[derive(Debug, Clone, Serialize)]
 pub struct PageProgress {
@@ -35,6 +49,8 @@ pub struct PageProgress {
     pub fresh: usize,
     pub new_posts: usize,
     pub assets: usize,
+    /// Set when a selector drift warning was raised on this page.
+    pub drift: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +59,9 @@ pub struct CrawlOutcome {
     pub new_posts: usize,
     pub assets: usize,
     pub stop: StopReason,
+    pub warnings: Vec<DriftWarning>,
+    /// Hosts that served listing pages during this crawl.
+    pub served_hosts: Vec<String>,
 }
 
 /// Host (with port when present and scheme prefix for non-https test hosts).
@@ -87,7 +106,8 @@ pub fn next_page_url(html: &str, current_url: &str, site: &Site, page_no: usize)
 
 /// Crawl listing pages for a site, storing posts as they arrive.
 /// Stops on 50 pages, 1000 assets, a missing next page, or 3 pages in a row
-/// that add no new post URL.
+/// that add no new post URL. A page with zero captures on a known-good site
+/// raises a `selector drift` warning and keeps crawling.
 pub async fn crawl_site(
     http: &Http,
     conn: &Mutex<Connection>,
@@ -96,9 +116,11 @@ pub async fn crawl_site(
     cancel: Option<&AtomicBool>,
     on_page: Option<&(dyn Fn(PageProgress) + Send + Sync)>,
 ) -> Result<CrawlOutcome> {
-    let site_id = {
+    let (site_id, mut known_good) = {
         let c = conn.lock().unwrap_or_else(|e| e.into_inner());
-        posts::ensure_site(&c, site)?
+        let id = posts::ensure_site(&c, site)?;
+        let known = posts::count_posts_for_site(&c, id)? > 0;
+        (id, known)
     };
     let max_pages = max_pages.min(MAX_PAGES);
 
@@ -109,6 +131,8 @@ pub async fn crawl_site(
     let mut next_url: Option<String> = None;
     let mut referer: Option<String> = None;
     let mut dedup = crate::crawl::Dedup::new();
+    let mut warnings: Vec<DriftWarning> = Vec::new();
+    let mut served_hosts: Vec<String> = Vec::new();
 
     loop {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
@@ -117,6 +141,8 @@ pub async fn crawl_site(
                 new_posts,
                 assets,
                 stop: StopReason::Cancelled,
+                warnings,
+                served_hosts,
             });
         }
         if page_no >= max_pages {
@@ -125,23 +151,19 @@ pub async fn crawl_site(
                 new_posts,
                 assets,
                 stop: StopReason::MaxPages,
+                warnings,
+                served_hosts,
             });
         }
         let this_page = page_no + 1;
 
         // Page 1 uses the site template. Later pages follow the next control
-        // or the template on the host that served the previous page.
+        // or the template; family fallback applies on failure (step 8.4).
         let fetched = match &next_url {
             None => fetch_page(http, site, this_page).await,
-            Some(url) => match http.get(url, referer.as_deref()).await {
-                Ok(resp) if (200..300).contains(&resp.status) => Ok(crate::crawl::listing::ListingPage {
-                    page_no: this_page,
-                    url: resp.url,
-                    html: resp.body,
-                }),
-                Ok(resp) => Err(ZError::Http(format!("HTTP {} from {url}", resp.status))),
-                Err(e) => Err(e),
-            },
+            Some(url) => {
+                fetch_next_page(http, site, url, referer.as_deref(), this_page).await
+            }
         };
         let page = match fetched {
             Ok(p) => p,
@@ -155,29 +177,78 @@ pub async fn crawl_site(
                     new_posts,
                     assets,
                     stop: StopReason::MissingNext,
+                    warnings,
+                    served_hosts,
                 });
             }
         };
 
         page_no = this_page;
+        if !served_hosts.contains(&page.served_host) {
+            served_hosts.push(page.served_host.clone());
+        }
         let parsed = parse_cards(&page.html, &page.url, site)?;
+
+        // The host that served is logged on every asset (PROJECT.md §5).
+        for card in &parsed {
+            tracing::info!(
+                site = %site.name,
+                served_host = %page.served_host,
+                asset = %card.post_url,
+                poster = ?card.poster_url,
+                "asset from served host"
+            );
+        }
+
         // Global URL dedup: checked before insert (step 1.5).
         let cards: Vec<_> = parsed
-            .into_iter()
+            .iter()
             .filter(|c| dedup.accept(&c.post_url))
+            .cloned()
             .collect();
+
+        // Step 8.2: zero captures on a known-good page means selector drift.
+        let drift = if parsed.is_empty() && known_good {
+            let warning = DriftWarning {
+                site: site.name.clone(),
+                page: page_no,
+                url: page.url.clone(),
+                reason: "selector drift".into(),
+                detail: "zero captures on a known-good page".into(),
+            };
+            tracing::warn!(
+                site = %site.name,
+                page = page_no,
+                url = %page.url,
+                reason = "selector drift",
+                "zero captures on a known-good page"
+            );
+            let text = format!(
+                "selector drift: zero captures on a known-good page ({} page {page_no})",
+                site.name
+            );
+            warnings.push(warning);
+            Some(text)
+        } else {
+            None
+        };
+
         let (inserted, total_assets) = {
             let c = conn.lock().unwrap_or_else(|e| e.into_inner());
             let inserted = store_cards(&c, site_id, &cards)?;
             let total_assets = posts::count_assets_for_site(&c, site_id)?;
             (inserted, total_assets)
         };
+        if inserted > 0 {
+            known_good = true;
+        }
         new_posts += inserted;
         assets = total_assets as usize;
 
         tracing::info!(
             site = %site.name,
             page = page_no,
+            served_host = %page.served_host,
             fresh = cards.len(),
             new_posts = inserted,
             assets,
@@ -190,6 +261,7 @@ pub async fn crawl_site(
                 fresh: cards.len(),
                 new_posts,
                 assets,
+                drift,
             });
         }
 
@@ -204,6 +276,8 @@ pub async fn crawl_site(
                 new_posts,
                 assets,
                 stop: StopReason::ZeroYieldLoop,
+                warnings,
+                served_hosts,
             });
         }
         if assets >= MAX_ASSETS {
@@ -212,6 +286,8 @@ pub async fn crawl_site(
                 new_posts,
                 assets,
                 stop: StopReason::MaxAssets,
+                warnings,
+                served_hosts,
             });
         }
 
@@ -226,6 +302,8 @@ pub async fn crawl_site(
                     new_posts,
                     assets,
                     stop: StopReason::MissingNext,
+                    warnings,
+                    served_hosts,
                 });
             }
         }
@@ -293,6 +371,33 @@ mod tests {
         format!("http://127.0.0.1:{port}")
     }
 
+    /// Server that returns the same 200 HTML for every request.
+    fn spawn_static(body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Base URL of a port with no listener (connection refused = dead host).
+    fn dead_origin() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        format!("http://127.0.0.1:{port}")
+    }
+
     fn card_html(n: usize) -> String {
         format!(
             r#"<html><body><article class="loop-video" data-main-thumb="/t{n}.jpg">
@@ -349,6 +454,117 @@ mod tests {
         assert_eq!(out.pages, 5);
         assert_eq!(out.new_posts, 5);
 
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 8.4: a dead family member falls through to the next member.
+    #[tokio::test]
+    async fn dead_family_falls_through_to_next_member() {
+        let good = spawn_server(|p| (p <= 2).then(|| card_html(p)));
+        let dead = dead_origin();
+        let mut site = site_with_host(&good);
+        site.family = vec![dead, good.clone()];
+        let (dir, conn) = temp_db("family-dead");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+
+        let out = crawl_site(&http, &shared, &site, 50, None, None).await.unwrap();
+        assert_eq!(out.stop, StopReason::MissingNext);
+        assert_eq!(out.pages, 2);
+        assert_eq!(out.new_posts, 2);
+        assert!(out.warnings.is_empty(), "a healthy fallback is not drift");
+        assert_eq!(out.served_hosts, ["127.0.0.1"]);
+        // Cards came from the live member.
+        let first_url: String = shared
+            .lock()
+            .unwrap()
+            .query_row("SELECT url FROM posts ORDER BY id LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(first_url.starts_with(&good), "{first_url}");
+
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 8.4: a Cloudflare 200 challenge falls through to the next member.
+    #[tokio::test]
+    async fn cloudflare_challenge_falls_through_to_next_member() {
+        let cf = spawn_static(
+            r#"<html><head><title>Just a moment...</title></head><body><div id="challenge-form"></div><script src="https://challenges.cloudflare.com/x"></script></body></html>"#,
+        );
+        let good = spawn_server(|p| (p <= 1).then(|| card_html(p)));
+        let mut site = site_with_host(&good);
+        site.family = vec![cf, good.clone()];
+        let (dir, conn) = temp_db("family-cf");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+
+        let out = crawl_site(&http, &shared, &site, 50, None, None).await.unwrap();
+        assert_eq!(out.new_posts, 1);
+        assert_eq!(out.pages, 1);
+        assert_eq!(out.stop, StopReason::MissingNext);
+        assert!(out.warnings.is_empty());
+
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 8.2 check: a broken selector on a known-good site raises the
+    /// drift warning, keeps the old posts, and keeps crawling.
+    #[tokio::test]
+    async fn broken_selector_raises_drift_warning_on_known_good_site() {
+        // First crawl stores one post, so the site is known good.
+        let host = spawn_server(|_| Some(card_html(1)));
+        let mut site = site_with_host(&host);
+        let (dir, conn) = temp_db("drift");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+        let first = crawl_site(&http, &shared, &site, 1, None, None).await.unwrap();
+        assert_eq!(first.new_posts, 1);
+        assert!(first.warnings.is_empty());
+
+        // Break the card selector: the page now parses zero cards.
+        site.card_sel = "article.card-that-does-not-exist".into();
+
+        let seen_drift: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen_drift.clone();
+        let cb = move |p: PageProgress| {
+            sink.lock().unwrap().push(p.drift);
+        };
+        let out = crawl_site(&http, &shared, &site, 10, None, Some(&cb)).await.unwrap();
+        let seen_drift = seen_drift.lock().unwrap();
+        assert_eq!(out.stop, StopReason::ZeroYieldLoop);
+        assert_eq!(out.pages, 3); // keeps crawling until the loop guard
+        assert_eq!(out.warnings.len(), 3);
+        assert_eq!(out.warnings[0].reason, "selector drift");
+        assert_eq!(out.warnings[0].detail, "zero captures on a known-good page");
+        assert_eq!(out.warnings[0].site, "fsiblog");
+        assert_eq!(out.warnings[0].page, 1);
+        assert!(seen_drift.iter().all(|d| d.is_some()));
+
+        // The earlier post is still in the database.
+        let count: i64 = shared
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM posts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new site with zero captures on its first page is not called drift.
+    #[tokio::test]
+    async fn first_crawl_with_zero_cards_is_not_drift() {
+        let host = spawn_server(|_| Some("<html><body>no cards here</body></html>".into()));
+        let site = site_with_host(&host);
+        let (dir, conn) = temp_db("drift-new");
+        let shared = Mutex::new(conn);
+        let http = Http::new().unwrap();
+        let out = crawl_site(&http, &shared, &site, 2, None, None).await.unwrap();
+        assert!(out.warnings.is_empty());
         drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
     }

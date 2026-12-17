@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Deserialize;
 
@@ -70,6 +71,128 @@ pub fn parse(raw: &str) -> Result<HashMap<String, Site>> {
         }
     }
     Ok(out)
+}
+
+/// Result of a hot-reload check on the registry file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReloadOutcome {
+    Unchanged,
+    Reloaded { sites: usize },
+    Failed(String),
+}
+
+fn mtime_of(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+/// Registry file on disk plus hot-reload state (step 8.1). `refresh` re-reads
+/// the file when its mtime changed. A bad edit keeps the previous valid sites
+/// and records `last_error`.
+#[derive(Debug)]
+pub struct RegistryStore {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    sites: HashMap<String, Site>,
+    last_error: Option<String>,
+    reloads: usize,
+}
+
+impl RegistryStore {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mtime = mtime_of(path);
+        let sites = load(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            mtime,
+            sites,
+            last_error: None,
+            reloads: 0,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn sites(&self) -> &HashMap<String, Site> {
+        &self.sites
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Site> {
+        self.sites.get(name)
+    }
+
+    pub fn len(&self) -> usize {
+        self.sites.len()
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    pub fn reloads(&self) -> usize {
+        self.reloads
+    }
+
+    fn read_text(&self) -> Result<String> {
+        fs::read_to_string(&self.path)
+            .map_err(|e| ZError::Registry(format!("read {}: {e}", self.path.display())))
+    }
+
+    /// Current file text (empty when the file cannot be read).
+    pub fn read_raw(&self) -> String {
+        self.read_text().unwrap_or_default()
+    }
+
+    /// Hot reload: reload only when the file mtime changed.
+    pub fn refresh(&mut self) -> ReloadOutcome {
+        let current = mtime_of(&self.path);
+        if current == self.mtime {
+            return ReloadOutcome::Unchanged;
+        }
+        self.mtime = current;
+        let raw = match self.read_text() {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                return ReloadOutcome::Failed(msg);
+            }
+        };
+        match parse(&raw) {
+            Ok(sites) => {
+                self.sites = sites;
+                self.last_error = None;
+                self.reloads += 1;
+                ReloadOutcome::Reloaded {
+                    sites: self.sites.len(),
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                ReloadOutcome::Failed(msg)
+            }
+        }
+    }
+
+    /// Force a re-read, even when the mtime matches.
+    pub fn force_reload(&mut self) -> ReloadOutcome {
+        self.mtime = None;
+        self.refresh()
+    }
+
+    /// Validate and write new registry text, then switch to the new sites.
+    pub fn save_text(&mut self, raw: &str) -> Result<()> {
+        let sites = parse(raw)?; // validate before touching the file
+        fs::write(&self.path, raw)
+            .map_err(|e| ZError::Registry(format!("write {}: {e}", self.path.display())))?;
+        self.sites = sites;
+        self.mtime = mtime_of(&self.path);
+        self.last_error = None;
+        self.reloads += 1;
+        Ok(())
+    }
 }
 
 fn validate(s: &Site) -> Result<()> {
@@ -210,6 +333,46 @@ enabled = true
         let raw = format!("{}{}", one(GOOD), one(GOOD));
         assert!(parse(&raw).unwrap_err().to_string().contains("duplicate"));
         assert!(parse("# empty\n").is_err());
+    }
+
+    #[test]
+    fn hot_reload_picks_up_edits_and_keeps_old_sites_on_bad_edit() {
+        let dir = std::env::temp_dir().join(format!("zoltan-reg-hot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = ensure_in(&dir).unwrap();
+        let mut store = RegistryStore::load(&path).unwrap();
+        assert_eq!(store.len(), 4);
+        assert_eq!(store.refresh(), ReloadOutcome::Unchanged);
+
+        // Edit the file on disk: a new site appears after refresh.
+        let raw = fs::read_to_string(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let edited = format!("{raw}\n{}", one(&GOOD.replace("fsiblog", "fsitest")));
+        fs::write(&path, &edited).unwrap();
+        assert_eq!(store.refresh(), ReloadOutcome::Reloaded { sites: 5 });
+        assert!(store.get("fsitest").is_some());
+
+        // A broken edit keeps the previous valid sites and records the error.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&path, "[[site]]\nname = \"broken\"\n").unwrap();
+        let out = store.refresh();
+        assert!(matches!(out, ReloadOutcome::Failed(_)));
+        assert_eq!(store.len(), 5);
+        assert!(store.get("fsiblog").is_some());
+        assert!(store.last_error().is_some());
+
+        // Fixing the file recovers.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&path, &edited).unwrap();
+        assert_eq!(store.refresh(), ReloadOutcome::Reloaded { sites: 5 });
+        assert_eq!(store.last_error(), None);
+
+        // Save validates first and never writes bad text.
+        assert!(store.save_text("not toml").is_err());
+        assert_eq!(store.len(), 5);
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

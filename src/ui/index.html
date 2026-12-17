@@ -26,7 +26,20 @@
         <span id="page-info">Page 0 · 0 items</span>
         <span id="elapsed">0:00</span>
       </div>
+      <div id="drift-warning" class="error-box drift-warning" hidden></div>
       <section id="browse-pane" class="pane active">
+        <details id="registry-panel" class="registry-panel">
+          <summary>Registry <span id="registry-summary" class="mini-note"></span></summary>
+          <div class="registry-body">
+            <div id="registry-path" class="mini-note"></div>
+            <textarea id="registry-text" spellcheck="false" rows="10"></textarea>
+            <div class="registry-actions">
+              <button id="registry-save" type="button" class="small">Save + reload</button>
+              <button id="registry-reload" type="button" class="small">Reload file</button>
+              <span id="registry-status" class="mini-note"></span>
+            </div>
+          </div>
+        </details>
         <div class="capture-bar">
           <input id="capture-url" type="url" placeholder="Topic or gallery URL (https://…)" />
           <input id="capture-page" type="number" min="1" value="1" title="Topic page" />

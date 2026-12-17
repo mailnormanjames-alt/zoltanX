@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -72,16 +72,98 @@ pub struct SidecarStatus {
     pub ffmpeg: Option<String>,
     pub ready: bool,
     pub missing: Vec<String>,
+    /// Latest yt-dlp release tag from the launch-time check (step 8.3).
+    pub yt_latest: Option<String>,
+    pub yt_outdated: bool,
+    pub yt_checked: bool,
+    pub yt_check_error: Option<String>,
+}
+
+fn build_sidecar_status(app: &AppState, sidecars: State<'_, Mutex<Sidecars>>) -> SidecarStatus {
+    let s = sidecars.lock().map(|g| g.clone()).unwrap_or_default();
+    let check = app.yt_check.lock().map(|g| g.clone()).unwrap_or_default();
+    let yt_outdated = match (&check.latest, &s.yt_dlp) {
+        (Some(latest), Some(cur)) => sidecar::version_is_newer(latest, cur),
+        _ => false,
+    };
+    SidecarStatus {
+        yt_dlp: s.yt_dlp.clone(),
+        ffmpeg: s.ffmpeg.clone(),
+        ready: s.download_ready(),
+        missing: s.missing().into_iter().map(str::to_string).collect(),
+        yt_latest: check.latest,
+        yt_outdated,
+        yt_checked: check.checked,
+        yt_check_error: check.error,
+    }
 }
 
 #[tauri::command]
-pub fn sidecar_status(sidecars: State<'_, Sidecars>) -> SidecarStatus {
-    SidecarStatus {
-        yt_dlp: sidecars.yt_dlp.clone(),
-        ffmpeg: sidecars.ffmpeg.clone(),
-        ready: sidecars.download_ready(),
-        missing: sidecars.missing().into_iter().map(str::to_string).collect(),
+pub fn sidecar_status(
+    app: State<'_, AppState>,
+    sidecars: State<'_, Mutex<Sidecars>>,
+) -> SidecarStatus {
+    build_sidecar_status(app.inner(), sidecars)
+}
+
+/// Step 8.3: check the latest yt-dlp release now (off the UI thread).
+#[tauri::command]
+pub async fn check_yt_dlp_update(
+    app: State<'_, AppState>,
+    sidecars: State<'_, Mutex<Sidecars>>,
+    handle: tauri::AppHandle,
+) -> Result<SidecarStatus, String> {
+    match sidecar::fetch_latest_yt_dlp(&app.http).await {
+        Ok(latest) => {
+            if let Ok(mut c) = app.yt_check.lock() {
+                c.latest = Some(latest.clone());
+                c.error = None;
+                c.checked = true;
+            }
+            tracing::info!(%latest, "yt-dlp latest version checked");
+        }
+        Err(e) => {
+            if let Ok(mut c) = app.yt_check.lock() {
+                c.error = Some(e.to_string());
+                c.checked = true;
+            }
+            tracing::warn!(error = %e, "yt-dlp version check failed");
+        }
     }
+    let _ = handle.emit("yt-check-done", ());
+    Ok(build_sidecar_status(app.inner(), sidecars))
+}
+
+/// Step 8.3: one-click update. Runs `yt-dlp -U` on the blocking pool, then
+/// re-probes the binary and returns the fresh sidecar status.
+#[tauri::command]
+pub async fn update_yt_dlp(
+    app: State<'_, AppState>,
+    sidecars: State<'_, Mutex<Sidecars>>,
+    handle: tauri::AppHandle,
+) -> Result<SidecarStatus, String> {
+    let path = sidecar::binary_path(sidecar::YT_DLP);
+    let update_res = tokio::task::spawn_blocking(move || sidecar::run_yt_dlp_update(&path))
+        .await
+        .map_err(|e| format!("update task: {e}"))?;
+    // Re-probe after the attempt so the UI shows the real binary state.
+    let yt_ver = sidecar::probe_bin(
+        &sidecar::binary_path(sidecar::YT_DLP),
+        "--version",
+        sidecar::YT_DLP,
+    );
+    if let Ok(mut s) = sidecars.lock() {
+        s.yt_dlp = yt_ver;
+    }
+    let new_version = update_res?;
+    if let Ok(mut c) = app.yt_check.lock() {
+        c.latest = Some(new_version.clone());
+        c.error = None;
+        c.checked = true;
+    }
+    tracing::info!(version = %new_version, "yt-dlp updated");
+    let _ = handle.emit("yt-check-done", ());
+    Ok(build_sidecar_status(app.inner(), sidecars))
 }
 
 fn kind_label(kind: HostKind) -> &'static str {
@@ -155,13 +237,13 @@ pub async fn resolve_post(
             .and_then(|mut c| c.get(post_id))
     };
 
-    let (url, title, duration, views, platform) = {
+    let (url, title, duration, views, platform, site_name) = {
         let conn = app
             .conn
             .lock()
             .map_err(|_| "database lock poisoned".to_string())?;
         conn.query_row(
-            "SELECT p.url, p.title, p.duration, p.views, s.platform
+            "SELECT p.url, p.title, p.duration, p.views, s.platform, s.name
              FROM posts p JOIN sites s ON s.id = p.site_id WHERE p.id = ?1",
             [post_id],
             |r| {
@@ -171,6 +253,7 @@ pub async fn resolve_post(
                     r.get(2)?,
                     r.get(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             },
         )
@@ -180,9 +263,16 @@ pub async fn resolve_post(
     // Phase 7: gallery posts have no embed. The image set comes from the
     // page JSON-LD ImageGallery data and skips yt-dlp entirely.
     if platform == "gallery" {
-        let set = crate::capture::gallery::fetch_gallery_set(&app.http, &url)
-            .await
-            .map_err(|e| map_resolve_error(e.to_string()))?;
+        let family = app
+            .site(&site_name)
+            .map(|s| s.family)
+            .unwrap_or_default();
+        let set = if family.is_empty() {
+            crate::capture::gallery::fetch_gallery_set(&app.http, &url).await
+        } else {
+            crate::capture::gallery::fetch_gallery_set_family(&app.http, &url, &family).await
+        }
+        .map_err(|e| map_resolve_error(e.to_string()))?;
         if let Ok(conn) = app.conn.lock() {
             let _ = conn.execute(
                 "UPDATE posts SET

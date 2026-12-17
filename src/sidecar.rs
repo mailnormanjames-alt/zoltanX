@@ -1,8 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::crawl::http::Http;
+use crate::error::{Result as ZResult, ZError};
+
 pub const YT_DLP: &str = "yt-dlp";
 pub const FFMPEG: &str = "ffmpeg";
+pub const YT_DLP_LATEST_URL: &str =
+    "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
 
 /// Version strings found at boot. `None` means the sidecar is missing or broken.
 #[derive(Debug, Clone, Default)]
@@ -91,6 +96,90 @@ pub fn parse_version(name: &str, stdout: &str) -> Option<String> {
     }
 }
 
+/// Compare yt-dlp date versions (`2026.12.12`). True only when `latest` is
+/// strictly newer. Unparseable input never reports outdated.
+pub fn version_is_newer(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        let s = s.trim().trim_start_matches('v');
+        s.split('.')
+            .map_while(|p| p.trim().parse::<u64>().ok())
+            .collect()
+    };
+    let a = parse(latest);
+    let b = parse(current);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Pull `tag_name` out of the GitHub release JSON.
+pub fn parse_latest_tag(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let tag = v.get("tag_name")?.as_str()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Launch-time version check (step 8.3): ask GitHub for the latest yt-dlp tag.
+pub async fn fetch_latest_yt_dlp(http: &Http) -> ZResult<String> {
+    let resp = http.get(YT_DLP_LATEST_URL, None).await?;
+    if resp.status != 200 {
+        return Err(ZError::Http(format!(
+            "yt-dlp release check HTTP {}",
+            resp.status
+        )));
+    }
+    parse_latest_tag(&resp.body)
+        .ok_or_else(|| ZError::Http("yt-dlp release check: no tag_name".into()))
+}
+
+/// One-click update (step 8.3): run `yt-dlp -U` and return the new version.
+pub fn run_yt_dlp_update(path: &Path) -> std::result::Result<String, String> {
+    if !path.is_file() {
+        return Err("yt-dlp binary is missing".into());
+    }
+    let mut cmd = Command::new(path);
+    cmd.arg("-U");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("yt-dlp -U: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        let msg = format!("{stdout}\n{stderr}");
+        let msg = msg.trim().to_string();
+        return Err(if msg.is_empty() {
+            "yt-dlp -U failed".into()
+        } else {
+            msg
+        });
+    }
+    probe_bin(path, "--version", YT_DLP)
+        .or_else(|| {
+            stdout
+                .lines()
+                .rev()
+                .find_map(|l| l.split_whitespace().last().map(str::to_string))
+        })
+        .ok_or_else(|| "yt-dlp -U finished but no version was reported".to_string())
+}
+
 /// Probe both sidecars from the folder beside the app exe.
 pub fn probe() -> Sidecars {
     probe_in(&exe_dir())
@@ -128,6 +217,28 @@ mod tests {
         assert!(s.yt_dlp.is_none() && s.ffmpeg.is_none());
         assert!(!s.download_ready());
         assert_eq!(s.missing(), vec![YT_DLP, FFMPEG]);
+    }
+
+    #[test]
+    fn version_compare_detects_newer_yt_dlp() {
+        assert!(version_is_newer("2026.12.14", "2026.12.12"));
+        assert!(version_is_newer("2027.01.02", "2026.12.31"));
+        assert!(version_is_newer("2026.12.12.1", "2026.12.12"));
+        assert!(!version_is_newer("2026.12.12", "2026.12.12"));
+        assert!(!version_is_newer("2026.12.10", "2026.12.12"));
+        assert!(!version_is_newer("nightly", "2026.12.12"));
+        assert!(!version_is_newer("2026.12.14", "garbage"));
+    }
+
+    #[test]
+    fn parses_latest_release_tag_and_rejects_bad_json() {
+        assert_eq!(
+            parse_latest_tag(r#"{"tag_name":"2026.12.14","name":"x"}"#).as_deref(),
+            Some("2026.12.14")
+        );
+        assert_eq!(parse_latest_tag("{}"), None);
+        assert_eq!(parse_latest_tag(r#"{"tag_name":"  "}"#), None);
+        assert_eq!(parse_latest_tag("not json"), None);
     }
 
     #[test]

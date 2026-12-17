@@ -9,9 +9,10 @@ Last updated: 2026-12-17
 - Done and committed: Phase 0 (0.1-0.6), Phase 1 (1.1-1.5), Phase 2 (2.1-2.4), Phase 3 (3.1-3.5),
   Phase 4 (4.1-4.8, commit `ac53882`), Phase 4 wiring (commands + Downloads pane),
   Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path),
-  Phase 7 (7.1-7.3 gallery path).
-- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled),
-  Phase 8 (registry maintenance), Phase 9 (hardening and packaging).
+  Phase 7 (7.1-7.3 gallery path), Phase 8 (8.1-8.4 registry maintenance).
+- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled), Phase 9 (hardening),
+  and the later security UI directive (startup lock, secure delete, clear history) that
+  the user asked to start only after all phases are finished.
 - Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
 ## Demo
@@ -27,7 +28,8 @@ Last updated: 2026-12-17
 | Commit | Step |
 | --- | --- |
 | `4cef6f2` | 6.1-6.8 IPS capture: webview profile, CF wait/retry, capture.js, spoilers, thumb rule, HEAD+lightbox, attribution, topic paging, cookie export |
-| Phase 7 commit | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
+| `b176a92` | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
+| Phase 8 commit | 8.1-8.4 registry edit + hot reload, drift warning, one-click yt-dlp update + launch check, family fallback with served host log |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
@@ -176,11 +178,71 @@ Last updated: 2026-12-17
 - Notes: sexsagar listing cards usually carry only `img src` (no `data-src`), so the parser
   stores no poster for them per rule 3; gallery posts store the set images from JSON-LD.
 
+## Phase 8 registry and maintenance
+
+- **8.1 Registry edit + hot reload.** `registry::RegistryStore` holds the path, mtime,
+  sites, last error and reload count. `refresh` re-reads only when the file mtime changed;
+  a bad edit keeps the old valid sites and records `last_error`. `save_text` validates
+  before writing. `AppState` now holds `Mutex<RegistryStore>`; `site()` and
+  `enabled_site_names()` call the hot-reload check before every use.
+  Commands: `get_registry`, `reload_registry`, `save_registry` (`src/app/registry_cmds.rs`).
+  UI: collapsible Registry panel in Browse with the file path, textarea, Save + reload and
+  Reload file buttons, valid/error line. Window focus also calls the hot-reload check.
+  A new top-level site appears in the site switcher after save/reload.
+- **8.2 Drift warning.** `CrawlOutcome.warnings: Vec<DriftWarning>` and
+  `CrawlReport.warnings`; `PageProgress.drift` goes to the UI. When a page parses zero
+  cards and the site is known good (already has posts in `posts`, or inserted one earlier
+  in this crawl), the crawl logs and returns `selector drift: zero captures on a known-good
+  page`, keeps the old posts, and keeps crawling (loop guard still stops after 3 zero pages).
+  UI: `#drift-warning` banner in Browse and `· selector drift` in the status line. A first
+  crawl of a new site with zero cards is not drift.
+- **8.3 yt-dlp one-click update and launch check.** `sidecar::version_is_newer` compares date
+  versions; `parse_latest_tag` reads `tag_name`; `fetch_latest_yt_dlp` GETs
+  `https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest` through the paced client;
+  `run_yt_dlp_update` runs `yt-dlp -U` and re-probes the version. At boot a background task
+  checks the latest release, stores `YtCheck` in `AppState`, logs it and emits
+  `yt-check-done`. `Sidecars` is now managed as `Mutex<Sidecars>`. Commands:
+  `check_yt_dlp_update`, `update_yt_dlp`; `sidecar_status` now returns `yt_latest`,
+  `yt_outdated`, `yt_checked`, `yt_check_error`. UI: Sidecars panel shows update available /
+  current / check error, with Update yt-dlp and Check update buttons; an
+  `extractor outdated` resolve error also shows an Update yt-dlp button.
+- **8.4 Family fallback, served TLD logged.** `crawl/listing.rs`: `looks_like_challenge`
+  uses the same Cloudflare markers as capture.js. `fetch_page` and `fetch_next_page` treat
+  DNS/HTTP/Cloudflare failures as a member failure and try family members in order (next
+  pages fall back to the template on each member). `ListingPage.served_host` is returned
+  and logged on every asset with `tracing::info!(served_host, asset)`. Gallery:
+  `fetch_gallery_set_family` tries the URL then the same path on each family member;
+  `GallerySet.served_host` is logged on every gallery asset; capture, resolve and set
+  download use the fallback.
+- Registry blocks unchanged (4 sites). Live network was not used for Phase 8 tests.
+- Tests: `cargo test --lib` 89 passed, 0 failed, 3 ignored, 0 warnings. New tests:
+  `hot_reload_picks_up_edits_and_keeps_old_sites_on_bad_edit`, `view_lists_sorted_enabled_sites`,
+  `detects_cloudflare_challenge_markers`, `dead_family_falls_through_to_next_member`,
+  `cloudflare_challenge_falls_through_to_next_member`,
+  `broken_selector_raises_drift_warning_on_known_good_site`,
+  `first_crawl_with_zero_cards_is_not_drift`,
+  `family_fallback_skips_challenge_host_and_fetches_next`,
+  `version_compare_detects_newer_yt_dlp`, `parses_latest_release_tag_and_rejects_bad_json`.
+  `node --check src/ui/main.js` pass. UI not opened by eye; live family fallback and live
+  yt-dlp update were not run against the network.
+- Phase 8 check met by tests: a dead family (and a CF challenge) falls through to the next
+  member; a broken selector raises the drift warning on a known-good site.
+
+## Security UI directive (deferred by user)
+
+- User added a directive: startup password lock, secure delete of selected files, clear
+  history, with paths `src/App.tsx`, `src/components/Grid.tsx`, `src/modules/History.tsx`,
+  Zustand store and `src-tauri/src/security.rs`, said to exist already.
+- This app has none of those files: UI is plain HTML/CSS/JS in `src/ui/`, Rust backend is
+  in `src/` (no `src-tauri`, no React, no Zustand, no `security.rs`, no `activity_log`
+  table). The directive is to start only when all phases are finished; it was not started
+  in Phase 8. It needs an adapted design for this codebase before coding.
+
 ## Checks seen so far
 
-- Unit tests: 71 passed, 0 failed, 2 ignored (live fsiblog, live local download) after
-  Phase 6, 0 warnings. `node --check` passes for `src/capture/capture.js` and
-  `src/ui/main.js`.
+- Unit tests: 89 passed, 0 failed, 3 ignored (live fsiblog, live local download,
+  live sexsagar) after Phase 8, 0 warnings. `node --check` passes for
+  `src/capture/capture.js` and `src/ui/main.js`.
 - Phase 1 live check (`cargo test live_fsiblog -- --ignored --nocapture`):
   10 pages of fsiblog.dog -> 249 posts rows, 249 distinct URLs, 0 duplicates, stop MaxPages.
   Spec expected 180 posts (18 per page). The live site now gives 32 cards per page with
@@ -273,14 +335,18 @@ Last updated: 2026-12-17
 
 ## Next steps
 
-1. Open the app window and check Browse, Post, Downloads and the capture webview by eye;
-   run one real capture on dropmms and fix faults.
-2. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
-   real crawl in Phase 8.
-3. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
-4. Phase 8 and 9: registry hot reload, drift warning, yt-dlp update, family fallback, restart
-   recovery for queue and crawl, failure taxonomy on every surface, disk-low pause/resume,
-   packaging and README.
+1. Phase 9: restart recovery for queue and crawl, failure taxonomy on every surface,
+   disk-low pause/resume, error surfaces (blocked, outdated, expired, drift, space); run
+   the PROJECT.md §19 check.
+2. Then adapt and build the deferred security UI directive for this codebase (plain UI +
+   Rust in `src/`, no React/Zustand/src-tauri): startup lock from a config hash, secure
+   delete, clear history.
+3. Open the app window and check Browse, Post, Downloads, Registry panel and the capture
+   webview by eye; run one real capture on dropmms and fix faults.
+4. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
+   real crawl.
+5. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
+6. Packaging and README.
 
 ## Notes for the next session
 

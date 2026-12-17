@@ -249,8 +249,8 @@ pub async fn capture_page(
     // Step 6.6: thumb rule, HEAD check, lightbox fallback.
     let thumb_rule = site
         .as_deref()
-        .and_then(|name| app.sites.get(name))
-        .map(|s| s.thumb_rule.clone())
+        .and_then(|name| app.site(name))
+        .map(|s| s.thumb_rule)
         .unwrap_or_else(|| "none".to_string());
     let images = ips::finalize_images(&app.http, &cap.url, &thumb_rule, &cap.images).await;
 
@@ -262,14 +262,14 @@ pub async fn capture_page(
     let mut stored = false;
     let mut post_id = None;
     if let Some(name) = site.as_deref() {
-        if let Some(reg_site) = app.sites.get(name) {
+        if let Some(reg_site) = app.site(name) {
             let conn = app
                 .conn
                 .lock()
                 .map_err(|_| "database lock poisoned".to_string())?;
             match store_capture(
                 &conn,
-                reg_site,
+                &reg_site,
                 &cap,
                 author.as_deref(),
                 posted_at.as_deref(),

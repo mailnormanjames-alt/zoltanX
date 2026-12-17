@@ -53,26 +53,36 @@ pub async fn capture_gallery(
 ) -> Result<GalleryCaptureOutcome, String> {
     let target = url.trim().to_string();
     bad_url(&target)?;
-    let set = gallery_capture::fetch_gallery_set(&app.http, &target)
-        .await
-        .map_err(|e| e.to_string())?;
+    let reg_site = site
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|name| app.site(name));
+    let family: Vec<String> = reg_site
+        .as_ref()
+        .filter(|s| s.platform == "gallery")
+        .map(|s| s.family.clone())
+        .unwrap_or_default();
+    let set = if family.is_empty() {
+        gallery_capture::fetch_gallery_set(&app.http, &target).await
+    } else {
+        gallery_capture::fetch_gallery_set_family(&app.http, &target, &family).await
+    }
+    .map_err(|e| e.to_string())?;
 
     let mut stored = false;
     let mut post_id = None;
-    if let Some(name) = site.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Some(reg) = app.sites.get(name) {
-            if reg.platform == "gallery" {
-                let conn = app
-                    .conn
-                    .lock()
-                    .map_err(|_| "database lock poisoned".to_string())?;
-                match gallery_capture::store_gallery_set(&conn, reg, &set) {
-                    Ok(id) => {
-                        stored = true;
-                        post_id = Some(id);
-                    }
-                    Err(e) => tracing::warn!(error = %e, "gallery store failed"),
+    if let Some(reg) = reg_site.as_ref() {
+        if reg.platform == "gallery" {
+            let conn = app
+                .conn
+                .lock()
+                .map_err(|_| "database lock poisoned".to_string())?;
+            match gallery_capture::store_gallery_set(&conn, reg, &set) {
+                Ok(id) => {
+                    stored = true;
+                    post_id = Some(id);
                 }
+                Err(e) => tracing::warn!(error = %e, "gallery store failed"),
             }
         }
     }
@@ -181,12 +191,10 @@ pub async fn start_gallery_download(
         return Err("post is not a gallery post".into());
     }
     let site = app
-        .sites
-        .get(&site_name)
-        .cloned()
+        .site(&site_name)
         .ok_or_else(|| format!("site {site_name} is not in the registry"))?;
 
-    let set = gallery_capture::fetch_gallery_set(&app.http, &post_url)
+    let set = gallery_capture::fetch_gallery_set_family(&app.http, &post_url, &site.family)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -314,6 +322,12 @@ pub fn spawn_image_job(handle: tauri::AppHandle, job: ImageJob) {
 
         match res {
             Ok(len) => {
+                tracing::info!(
+                    download = job.id,
+                    host = %job.host,
+                    bytes = len,
+                    "image asset saved"
+                );
                 let dims = std::fs::read(&job.final_path)
                     .ok()
                     .and_then(|b| crate::capture::filter::image_dims(&b));

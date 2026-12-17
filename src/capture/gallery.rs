@@ -31,6 +31,8 @@ pub struct GalleryImage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GallerySet {
     pub url: String,
+    /// Host that served the gallery page (logged on every asset).
+    pub served_host: String,
     pub title: Option<String>,
     pub author: Option<String>,
     pub posted_at: Option<String>,
@@ -209,8 +211,10 @@ pub fn parse_gallery_set(html: &str, page_url: &str) -> Result<GallerySet> {
         })
         .collect();
 
+    let served_host = base.host_str().unwrap_or("").to_string();
     Ok(GallerySet {
         url,
+        served_host,
         title,
         author,
         posted_at,
@@ -228,6 +232,93 @@ pub async fn fetch_gallery_set(http: &Http, url: &str) -> Result<GallerySet> {
         )));
     }
     parse_gallery_set(&resp.body, &resp.url)
+}
+
+/// Swap the host of `original` for a family member. A member may be a plain
+/// domain or a full origin (local tests).
+fn swap_host(original: &Url, member: &str) -> Option<Url> {
+    let member = member.trim();
+    if member.is_empty() {
+        return None;
+    }
+    if member.contains("://") {
+        let mut base = Url::parse(member).ok()?;
+        base.set_path(original.path());
+        base.set_query(original.query());
+        return Some(base);
+    }
+    let base = Url::parse(&format!("https://{member}")).ok()?;
+    let mut out = original.clone();
+    out.set_host(base.host_str()).ok()?;
+    match base.port() {
+        Some(p) => out.set_port(Some(p)).ok()?,
+        None => out.set_port(None).ok()?,
+    }
+    out.set_scheme(base.scheme()).ok()?;
+    Some(out)
+}
+
+/// Fetch a gallery set with family fallback (step 8.4): try the URL, then
+/// the same path on each family member when DNS, HTTP, Cloudflare or parse
+/// fails. The served host is logged.
+pub async fn fetch_gallery_set_family(http: &Http, url: &str, family: &[String]) -> Result<GallerySet> {
+    let original = Url::parse(url).map_err(|e| ZError::Crawl(format!("url {url}: {e}")))?;
+    let mut tried: Vec<String> = vec![url.to_string()];
+    for member in family {
+        if let Some(u) = swap_host(&original, member) {
+            let s = u.to_string();
+            if !tried.contains(&s) {
+                tried.push(s);
+            }
+        }
+    }
+    let mut last_err: Option<ZError> = None;
+    for target in tried {
+        match http.get(&target, None).await {
+            Ok(resp) if resp.status == 200 && crate::crawl::listing::looks_like_challenge(&resp.body) => {
+                tracing::warn!(
+                    failed_host = %target,
+                    reason = "Cloudflare challenge",
+                    "gallery family member failed, trying next"
+                );
+                last_err = Some(ZError::Crawl(format!("Cloudflare challenge from {target}")));
+            }
+            Ok(resp) if resp.status == 200 => match parse_gallery_set(&resp.body, &resp.url) {
+                Ok(set) => {
+                    tracing::info!(
+                        served_host = %set.served_host,
+                        url = %target,
+                        "gallery fetched"
+                    );
+                    return Ok(set);
+                }
+                Err(e) => {
+                    tracing::warn!(failed_host = %target, reason = %e, "gallery page rejected, trying next");
+                    last_err = Some(e);
+                }
+            },
+            Ok(resp) => {
+                tracing::warn!(
+                    failed_host = %target,
+                    status = resp.status,
+                    "gallery family member failed, trying next"
+                );
+                last_err = Some(ZError::Crawl(format!(
+                    "gallery page HTTP {} from {target}",
+                    resp.status
+                )));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    failed_host = %target,
+                    error = %e,
+                    "gallery family member failed, trying next"
+                );
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| ZError::Crawl(format!("gallery page failed: {url}"))))
 }
 
 /// Replace the inline asset rows of one post with this image set. Rejected
@@ -271,6 +362,15 @@ pub fn store_gallery_set(conn: &Connection, site: &Site, set: &GallerySet) -> Re
          WHERE id = ?1",
         rusqlite::params![post_id, set.title, set.author, set.posted_at],
     )?;
+    for img in &set.images {
+        tracing::info!(
+            site = %site.name,
+            served_host = %set.served_host,
+            asset = %img.url,
+            state = %img.state,
+            "gallery asset from served host"
+        );
+    }
     replace_inline_assets(conn, post_id, &set.images)?;
     Ok(post_id)
 }
@@ -333,6 +433,43 @@ mod tests {
         assert!(err.is_err());
         let empty = r#"<script type="application/ld+json">{"@type":"ImageGallery","name":"E","image":[]}</script>"#;
         assert!(parse_gallery_set(empty, "https://g.test/g/x/").is_err());
+    }
+
+    fn spawn_static(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Step 8.4: a Cloudflare challenge on the first family member falls
+    /// through to the next member and logs the served host.
+    #[tokio::test]
+    async fn family_fallback_skips_challenge_host_and_fetches_next() {
+        let cf = spawn_static(
+            r#"<html><head><title>Just a moment...</title></head><body><div id=\"challenge-form\"></div></body></html>"#,
+        );
+        let good = spawn_static(HTML);
+        let http = Http::new().unwrap();
+        let family = vec![cf.clone(), good.clone()];
+        let set = fetch_gallery_set_family(&http, &format!("{cf}/gallery/set-one/"), &family)
+            .await
+            .unwrap();
+        assert_eq!(set.served_host, "127.0.0.1");
+        assert_eq!(set.images.len(), 3);
     }
 
     #[test]

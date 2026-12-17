@@ -23,6 +23,14 @@ const captureBtn = document.querySelector("#capture-btn");
 const galleryBtn = document.querySelector("#gallery-btn");
 const captureNoteEl = document.querySelector("#capture-note");
 const captureResultEl = document.querySelector("#capture-result");
+const driftWarningEl = document.querySelector("#drift-warning");
+const registrySummaryEl = document.querySelector("#registry-summary");
+const registryPathEl = document.querySelector("#registry-path");
+const registryTextEl = document.querySelector("#registry-text");
+const registrySaveBtn = document.querySelector("#registry-save");
+const registryReloadBtn = document.querySelector("#registry-reload");
+const registryStatusEl = document.querySelector("#registry-status");
+let registryDirty = false;
 let captureOpen = false;
 let capturing = false;
 
@@ -39,7 +47,16 @@ const posterPending = new Set();
 
 const tabs = [...document.querySelectorAll(".tab")];
 let activePane = "browse";
-let sidecars = { ready: false, missing: ["yt-dlp", "ffmpeg"] };
+let sidecars = {
+  ready: false,
+  missing: ["yt-dlp", "ffmpeg"],
+  yt_dlp: null,
+  ffmpeg: null,
+  yt_latest: null,
+  yt_outdated: false,
+  yt_checked: false,
+  yt_check_error: null,
+};
 let currentPost = null;
 let currentDetail = null;
 let selectedFormat = 0;
@@ -76,8 +93,8 @@ for (const t of tabs) {
 }
 
 // ---------- sites + posts ----------
-async function loadSites() {
-  const names = await invoke("list_sites");
+function fillSites(names) {
+  const current = siteSelect.value;
   siteSelect.innerHTML = "";
   for (const name of names) {
     const opt = document.createElement("option");
@@ -85,6 +102,12 @@ async function loadSites() {
     opt.textContent = name;
     siteSelect.appendChild(opt);
   }
+  if (names.includes(current)) siteSelect.value = current;
+}
+
+async function loadSites() {
+  const names = await invoke("list_sites");
+  fillSites(names);
 }
 
 async function refreshPosts() {
@@ -315,11 +338,22 @@ function stopTimer() {
   elapsedEl.textContent = formatElapsed(Date.now() - crawlStartedAt);
 }
 
+function showDrift(text) {
+  driftWarningEl.hidden = false;
+  driftWarningEl.textContent = text;
+}
+
+function clearDrift() {
+  driftWarningEl.hidden = true;
+  driftWarningEl.textContent = "";
+}
+
 async function onCrawlProgress() {
   const { listen } = window.__TAURI__.event;
   await listen("crawl-progress", async (event) => {
     const p = event.payload || {};
     setPageInfo(p.page || 0, p.fresh || 0);
+    if (p.drift) showDrift(p.drift);
     await refreshPosts();
   });
 }
@@ -330,12 +364,22 @@ async function startCrawl() {
   if (!name) return;
   crawling = true;
   crawlBtn.disabled = true;
+  clearDrift();
   setStatus(`crawling ${name}…`);
   setPageInfo(0, 0);
   startTimer();
   try {
     const report = await invoke("crawl_site", { name, maxPages: 10 });
-    setStatus(`done · ${report.pages} pages · ${report.new_posts} new · ${report.stop}`);
+    const warnings = report.warnings || [];
+    if (warnings.length) {
+      const w = warnings[0];
+      showDrift(`${w.reason}: ${w.detail} (${w.site} page ${w.page})`);
+    }
+    setStatus(
+      `done · ${report.pages} pages · ${report.new_posts} new · ${report.stop}${
+        warnings.length ? " · selector drift" : ""
+      }`
+    );
   } catch (e) {
     setStatus(`crawl failed: ${e}`);
   } finally {
@@ -589,6 +633,16 @@ function renderPost() {
         sidecars.missing.join(", ")
       )}</div>`;
 
+  const updateNote = sidecars.yt_outdated
+    ? `<div class="error-box">yt-dlp update available: ${escapeHtml(sidecars.yt_latest)} (have ${escapeHtml(
+        sidecars.yt_dlp || "missing"
+      )})</div>`
+    : sidecars.yt_check_error
+      ? `<div class="mini-note">update check failed: ${escapeHtml(sidecars.yt_check_error)}</div>`
+      : sidecars.yt_checked && sidecars.yt_dlp
+        ? `<div class="mini-note">yt-dlp is current (${escapeHtml(sidecars.yt_dlp)}).</div>`
+        : '<div class="mini-note">Latest version not checked yet.</div>';
+
   postEl.innerHTML = `
     <div class="post-grid">
       <div>
@@ -600,6 +654,11 @@ function renderPost() {
           <span>embed: ${escapeHtml(d.host_kind)}${d.direct_mp4 ? " (direct mp4)" : ""}</span>
         </div>
         ${d.resolve_error ? `<div class="error-box">resolve failed: ${escapeHtml(d.resolve_error)}</div>` : ""}
+        ${
+          d.resolve_error && d.resolve_error.startsWith("extractor outdated")
+            ? `<div class="download-row"><button id="update-ytdlp-inline" type="button" class="small">Update yt-dlp</button></div>`
+            : ""
+        }
         ${playerHtml}
         <div class="panel" style="margin-top:12px">
           <h3>Inline images</h3>
@@ -648,6 +707,14 @@ function renderPost() {
           <div class="mini-note">yt-dlp: ${escapeHtml(sidecars.yt_dlp || "missing")}<br />ffmpeg: ${escapeHtml(
             sidecars.ffmpeg || "missing"
           )}</div>
+          ${updateNote}
+          <div class="download-row">
+            <button id="update-ytdlp-btn" type="button" class="small" ${
+              sidecars.yt_dlp ? "" : "disabled"
+            }>Update yt-dlp</button>
+            <button id="check-ytdlp-btn" type="button" class="small">Check update</button>
+          </div>
+          <div class="mini-note">One click runs yt-dlp -U. Launch checks the latest release version off the UI thread.</div>
         </div>
       </div>
     </div>`;
@@ -668,6 +735,9 @@ function renderPost() {
   postEl.querySelector("#resolve-again")?.addEventListener("click", () => forceResolve());
   postEl.querySelector("#download-btn")?.addEventListener("click", () => startDownload());
   postEl.querySelector("#download-set-btn")?.addEventListener("click", () => startGalleryDownload());
+  postEl.querySelector("#update-ytdlp-btn")?.addEventListener("click", () => updateYtDlp());
+  postEl.querySelector("#check-ytdlp-btn")?.addEventListener("click", () => checkYtUpdate());
+  postEl.querySelector("#update-ytdlp-inline")?.addEventListener("click", () => updateYtDlp());
   loadInlineImages(d);
 }
 
@@ -744,6 +814,85 @@ async function startGalleryDownload() {
     box.style.marginTop = "10px";
     box.textContent = e;
     postEl.querySelector(".panel")?.appendChild(box);
+  }
+}
+
+// ---------- sidecar update (Phase 8.3) ----------
+async function refreshSidecars() {
+  try {
+    sidecars = await invoke("sidecar_status");
+    if (!sidecars.ready) setStatus(`downloads blocked: missing ${sidecars.missing.join(", ")}`);
+  } catch (e) {
+    setStatus(`sidecar probe failed: ${e}`);
+  }
+}
+
+async function checkYtUpdate() {
+  setStatus("checking yt-dlp version…");
+  try {
+    sidecars = await invoke("check_yt_dlp_update");
+    setStatus(
+      sidecars.yt_outdated
+        ? `yt-dlp update available: ${sidecars.yt_latest}`
+        : sidecars.yt_check_error
+          ? `yt-dlp check failed: ${sidecars.yt_check_error}`
+          : "yt-dlp is current"
+    );
+  } catch (e) {
+    setStatus(`yt-dlp check failed: ${e}`);
+  }
+  if (activePane === "post" && currentDetail) renderPost();
+}
+
+async function updateYtDlp() {
+  setStatus("updating yt-dlp…");
+  try {
+    sidecars = await invoke("update_yt_dlp");
+    setStatus(`yt-dlp updated: ${sidecars.yt_dlp || "ok"}`);
+  } catch (e) {
+    setStatus(`yt-dlp update failed: ${e}`);
+    await refreshSidecars();
+  }
+  if (activePane === "post" && currentDetail) renderPost();
+}
+
+async function onYtCheck() {
+  const { listen } = window.__TAURI__.event;
+  await listen("yt-check-done", async () => {
+    try {
+      sidecars = await invoke("sidecar_status");
+    } catch (e) {
+      void e;
+    }
+    if (activePane === "post" && currentDetail) renderPost();
+  });
+}
+
+// ---------- registry edit + hot reload (Phase 8.1) ----------
+function renderRegistry(v) {
+  registrySummaryEl.textContent = `${v.sites.length} site(s)${v.last_error ? " · edit error" : ""}`;
+  registryPathEl.textContent = `${v.path} · reloads: ${v.reloads}`;
+  registryStatusEl.textContent = v.last_error ? `edit error: ${v.last_error}` : "registry is valid";
+  if (!registryDirty && registryTextEl.value !== v.text) registryTextEl.value = v.text;
+}
+
+async function loadRegistry() {
+  try {
+    const v = await invoke("get_registry");
+    renderRegistry(v);
+  } catch (e) {
+    registryStatusEl.textContent = `registry failed: ${e}`;
+  }
+}
+
+async function onRegistryFocus() {
+  try {
+    const v = await invoke("get_registry");
+    renderRegistry(v);
+    const names = await invoke("list_sites");
+    fillSites(names);
+  } catch (e) {
+    void e;
   }
 }
 
@@ -916,6 +1065,42 @@ window.addEventListener("keydown", (e) => {
     cancelCrawl();
   }
 });
+registryTextEl.addEventListener("input", () => {
+  registryDirty = true;
+});
+registrySaveBtn.addEventListener("click", async () => {
+  try {
+    const v = await invoke("save_registry", { text: registryTextEl.value });
+    registryDirty = false;
+    renderRegistry(v);
+    registryTextEl.value = v.text;
+    await loadSites();
+    setStatus(`registry saved · ${v.sites.length} site(s)`);
+  } catch (e) {
+    registryStatusEl.textContent = `save failed: ${e}`;
+    setStatus(`registry save failed: ${e}`);
+  }
+});
+registryReloadBtn.addEventListener("click", async () => {
+  try {
+    const v = await invoke("reload_registry");
+    registryDirty = false;
+    renderRegistry(v);
+    registryTextEl.value = v.text;
+    await loadSites();
+    setStatus(
+      v.last_error
+        ? `registry reload failed: ${v.last_error}`
+        : `registry reloaded · ${v.sites.length} site(s)`
+    );
+  } catch (e) {
+    registryStatusEl.textContent = `reload failed: ${e}`;
+    setStatus(`registry reload failed: ${e}`);
+  }
+});
+window.addEventListener("focus", () => {
+  onRegistryFocus();
+});
 openCaptureBtn.addEventListener("click", () => openCaptureWindow());
 captureBtn.addEventListener("click", () => runCapture());
 galleryBtn.addEventListener("click", () => runGalleryCapture());
@@ -936,15 +1121,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   await onPosterUpdated();
   await onCrawlProgress();
   await onDownloadEvents();
+  await onYtCheck();
   await loadSites();
   await refreshPosts();
-  try {
-    sidecars = await invoke("sidecar_status");
-    if (!sidecars.ready) {
-      setStatus(`downloads blocked: missing ${sidecars.missing.join(", ")}`);
-    }
-  } catch (e) {
-    setStatus(`sidecar probe failed: ${e}`);
-  }
+  await refreshSidecars();
   await refreshDownloads();
+  await loadRegistry();
 });

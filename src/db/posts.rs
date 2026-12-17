@@ -77,6 +77,16 @@ pub fn count_posts(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM posts", [], |r| r.get(0))?)
 }
 
+/// Number of posts already stored for one site. Used by the drift warning to
+/// tell a known-good site from a new one (step 8.2).
+pub fn count_posts_for_site(conn: &Connection, site_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM posts WHERE site_id = ?1",
+        params![site_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Number of poster/inline/video assets stored for one site.
 pub fn count_assets_for_site(conn: &Connection, site_id: i64) -> Result<i64> {
     Ok(conn.query_row(

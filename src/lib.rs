@@ -13,7 +13,7 @@ mod sidecar;
 
 use std::sync::Mutex;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use app::state::AppState;
 
@@ -32,8 +32,12 @@ pub fn run() {
                 tracing::info!(paused, "active downloads set to paused on boot");
             }
             let registry_path = registry::ensure_in(&data_dir)?;
-            let sites = registry::load(&registry_path)?;
-            tracing::info!(sites = sites.len(), "registry loaded");
+            let registry_store = registry::RegistryStore::load(&registry_path)?;
+            tracing::info!(
+                sites = registry_store.len(),
+                path = %registry_path.display(),
+                "registry loaded"
+            );
 
             // Probe sidecars on boot. Missing ones keep the download UI blocked.
             let sidecars = sidecar::probe();
@@ -42,12 +46,12 @@ pub fn run() {
                 ffmpeg = ?sidecars.ffmpeg,
                 "sidecars probed"
             );
-            app.manage(sidecars);
+            app.manage(Mutex::new(sidecars));
 
             let http = crawl::http::Http::new()?;
             app.manage(AppState {
                 conn: Mutex::new(conn),
-                sites,
+                registry: Mutex::new(registry_store),
                 data_dir,
                 http,
                 cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -57,6 +61,31 @@ pub fn run() {
                 limiter: std::sync::Arc::new(download::DownloadLimiter::new()),
                 download_ctl: Mutex::new(std::collections::HashMap::new()),
                 capture_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                yt_check: Mutex::new(app::state::YtCheck::default()),
+            });
+
+            // Step 8.3: launch-time yt-dlp version check, off the UI thread.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let st = handle.state::<AppState>();
+                match sidecar::fetch_latest_yt_dlp(&st.http).await {
+                    Ok(latest) => {
+                        if let Ok(mut c) = st.yt_check.lock() {
+                            c.latest = Some(latest.clone());
+                            c.error = None;
+                            c.checked = true;
+                        }
+                        tracing::info!(%latest, "yt-dlp latest version checked at launch");
+                    }
+                    Err(e) => {
+                        if let Ok(mut c) = st.yt_check.lock() {
+                            c.error = Some(e.to_string());
+                            c.checked = true;
+                        }
+                        tracing::warn!(error = %e, "yt-dlp launch version check failed");
+                    }
+                }
+                let _ = handle.emit("yt-check-done", ());
             });
 
             Ok(())
@@ -74,6 +103,8 @@ pub fn run() {
             app::commands::update_download_progress,
             app::commands::delete_download,
             app::media::sidecar_status,
+            app::media::check_yt_dlp_update,
+            app::media::update_yt_dlp,
             app::media::resolve_post,
             app::media::get_image,
             app::media::start_download,
@@ -87,6 +118,9 @@ pub fn run() {
             app::capture_cmds::export_capture_cookies,
             app::gallery_cmds::capture_gallery,
             app::gallery_cmds::start_gallery_download,
+            app::registry_cmds::get_registry,
+            app::registry_cmds::reload_registry,
+            app::registry_cmds::save_registry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -690,6 +690,60 @@ button.danger:hover {
   color: var(--bad);
 }
 
+/* ---- phase 8: registry editor, drift warning ---- */
+.drift-warning {
+  margin: 8px 14px 0;
+  flex: none;
+}
+
+.drift-warning[hidden] {
+  display: none;
+}
+
+.registry-panel {
+  flex: none;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  padding: 4px 14px;
+}
+
+.registry-panel summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.registry-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 10px;
+}
+
+.registry-body textarea {
+  width: 100%;
+  min-height: 120px;
+  max-height: 220px;
+  background: #0c0c10;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  font: 12px/1.4 Consolas, monospace;
+  resize: vertical;
+}
+
+.registry-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.registry-actions .mini-note {
+  margin-top: 0;
+}
+
 @media (max-width: 900px) {
   .post-grid {
     grid-template-columns: 1fr;
