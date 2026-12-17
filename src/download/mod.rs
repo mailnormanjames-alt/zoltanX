@@ -10,6 +10,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::constants::{CONCURRENCY_GLOBAL, CONCURRENCY_PER_HOST, FREE_SPACE_FACTOR};
 use crate::error::{Result, ZError};
 
+pub mod gallery;
 pub mod progress;
 pub mod runner;
 pub mod verify;

@@ -135,7 +135,7 @@ enabled = true
     #[test]
     fn shipped_registry_loads() {
         let sites = parse(SHIPPED).unwrap();
-        assert_eq!(sites.len(), 3);
+        assert_eq!(sites.len(), 4);
         let s = &sites["fsiblog"];
         assert_eq!(s.platform, "wp_tube");
         assert_eq!(s.family, ["fsiblog.dog", "fsiblog.com"]);
@@ -151,6 +151,12 @@ enabled = true
         assert_eq!(v.family, ["videmms.com", "videmms24.com"]);
         assert_eq!(v.thumb_rule, "imagetwist");
         assert!(v.enabled && v.requires_webview);
+        let g = &sites["sexsagar"];
+        assert_eq!(g.platform, "gallery");
+        assert_eq!(g.content_type, "image");
+        assert_eq!(g.family, ["sexsagar.com"]);
+        assert_eq!(g.thumb_rule, "none");
+        assert!(g.enabled && !g.requires_webview);
     }
 
     #[test]
@@ -212,7 +218,7 @@ enabled = true
         let _ = fs::remove_dir_all(&dir);
 
         let path = ensure_in(&dir).unwrap();
-        assert_eq!(parse(&fs::read_to_string(&path).unwrap()).unwrap().len(), 3);
+        assert_eq!(parse(&fs::read_to_string(&path).unwrap()).unwrap().len(), 4);
 
         fs::write(&path, "# edited\n").unwrap();
         let again = ensure_in(&dir).unwrap();

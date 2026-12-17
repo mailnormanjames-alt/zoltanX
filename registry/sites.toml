@@ -33,6 +33,21 @@ requires_webview = true
 enabled = true
 
 [[site]]
+name = "sexsagar"
+family = ["sexsagar.com"]
+platform = "gallery"
+content_type = "image"
+listing = "/category/indian-amateur/?page={n}"
+card_sel = "article.card"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a.card-link"
+pagination = "link[rel=next], a[rel=next]"
+spoiler_sel = ""
+thumb_rule = "none"
+requires_webview = false
+enabled = true
+
+[[site]]
 name = "videmms"
 family = ["videmms.com", "videmms24.com"]
 platform = "ips"

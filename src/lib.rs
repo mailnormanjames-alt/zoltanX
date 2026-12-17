@@ -85,6 +85,8 @@ pub fn run() {
             app::capture_cmds::capture_page,
             app::capture_cmds::cancel_capture,
             app::capture_cmds::export_capture_cookies,
+            app::gallery_cmds::capture_gallery,
+            app::gallery_cmds::start_gallery_download,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

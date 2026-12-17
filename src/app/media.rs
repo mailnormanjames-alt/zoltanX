@@ -155,18 +155,78 @@ pub async fn resolve_post(
             .and_then(|mut c| c.get(post_id))
     };
 
-    let (url, title, duration, views) = {
+    let (url, title, duration, views, platform) = {
         let conn = app
             .conn
             .lock()
             .map_err(|_| "database lock poisoned".to_string())?;
         conn.query_row(
-            "SELECT url, title, duration, views FROM posts WHERE id = ?1",
+            "SELECT p.url, p.title, p.duration, p.views, s.platform
+             FROM posts p JOIN sites s ON s.id = p.site_id WHERE p.id = ?1",
             [post_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
         )
         .map_err(model_err)?
     };
+
+    // Phase 7: gallery posts have no embed. The image set comes from the
+    // page JSON-LD ImageGallery data and skips yt-dlp entirely.
+    if platform == "gallery" {
+        let set = crate::capture::gallery::fetch_gallery_set(&app.http, &url)
+            .await
+            .map_err(|e| map_resolve_error(e.to_string()))?;
+        if let Ok(conn) = app.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE posts SET
+                    title = COALESCE(?2, title),
+                    author = COALESCE(?3, author),
+                    posted_at = COALESCE(?4, posted_at)
+                 WHERE id = ?1",
+                rusqlite::params![post_id, set.title, set.author, set.posted_at],
+            );
+            let _ = crate::capture::gallery::replace_inline_assets(&conn, post_id, &set.images);
+        }
+        let inline_images = set
+            .images
+            .iter()
+            .map(|img| InlineImage {
+                url: img.url.clone(),
+                state: img.state.clone(),
+                reason: img.reason.clone(),
+            })
+            .collect();
+        let detail = PostDetail {
+            post_id,
+            url,
+            title: set.title.or(title),
+            duration: None,
+            views,
+            description: None,
+            poster: None,
+            embed_url: None,
+            host_kind: "gallery".into(),
+            direct_mp4: false,
+            inline_images,
+            direct_url: None,
+            format_id: None,
+            filesize: None,
+            formats: vec![],
+            cache_hit: false,
+            resolve_error: None,
+        };
+        if let Ok(mut d) = app.post_details.lock() {
+            d.insert(post_id, detail.clone());
+        }
+        return Ok(detail);
+    }
 
     let page = resolve::fetch_post(&app.http, &url)
         .await
@@ -748,7 +808,7 @@ pub fn resume_download(
     handle: tauri::AppHandle,
     id: i64,
 ) -> Result<Download, String> {
-    let (download, url, referer, expected_s) = {
+    let (download, url, referer, expected_s, asset_id, kind) = {
         let conn = app
             .conn
             .lock()
@@ -762,23 +822,50 @@ pub fn resume_download(
         ) {
             return Err(format!("download {id} cannot resume from {:?}", d.state));
         }
-        let (url, post_url, post_duration): (String, String, Option<i64>) = conn
+        let (asset_id, kind, url, post_url, post_duration): (i64, String, String, String, Option<i64>) = conn
             .query_row(
-                "SELECT a.source_url, p.url, p.duration
+                "SELECT a.id, a.kind, a.source_url, p.url, p.duration
                  FROM downloads d
                  JOIN assets a ON a.id = d.asset_id
                  JOIN posts p ON p.id = a.post_id
                  WHERE d.id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .map_err(model_err)?;
         downloads::set_state(&conn, id, DownloadState::Queued, None).map_err(model_err)?;
         let d = downloads::get(&conn, id)
             .map_err(model_err)?
             .ok_or_else(|| format!("download {id} missing after update"))?;
-        (d, url, post_url, post_duration)
+        (d, url, post_url, post_duration, asset_id, kind)
     };
+
+    // Gallery image rows retry through the native fetch writer, not yt-dlp.
+    if kind == "inline" {
+        let final_path = PathBuf::from(&download.path);
+        if let Some(dir) = final_path.parent() {
+            std::fs::create_dir_all(dir).map_err(model_err)?;
+        }
+        let host = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        if let Ok(mut m) = app.download_ctl.lock() {
+            m.insert(id, Arc::new(DownloadCtl::default()));
+        }
+        crate::app::gallery_cmds::spawn_image_job(
+            handle,
+            crate::app::gallery_cmds::ImageJob {
+                id,
+                url,
+                referer,
+                final_path,
+                asset_id,
+                host,
+            },
+        );
+        return Ok(download);
+    }
 
     let final_path = PathBuf::from(&download.path);
     let dir = final_path

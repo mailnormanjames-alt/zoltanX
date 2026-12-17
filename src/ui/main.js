@@ -20,6 +20,7 @@ const captureUrlEl = document.querySelector("#capture-url");
 const capturePageEl = document.querySelector("#capture-page");
 const openCaptureBtn = document.querySelector("#open-capture");
 const captureBtn = document.querySelector("#capture-btn");
+const galleryBtn = document.querySelector("#gallery-btn");
 const captureNoteEl = document.querySelector("#capture-note");
 const captureResultEl = document.querySelector("#capture-result");
 let captureOpen = false;
@@ -436,6 +437,58 @@ function renderCaptureResult(out) {
     }</div>`;
 }
 
+// ---------- Gallery capture (Phase 7) ----------
+async function runGalleryCapture() {
+  const url = captureUrlEl.value.trim();
+  if (!url) {
+    setStatus("paste a gallery URL first");
+    return;
+  }
+  galleryBtn.disabled = true;
+  captureNoteEl.textContent = "Fetching gallery page over plain HTTP…";
+  setStatus("capturing gallery set…");
+  try {
+    const out = await invoke("capture_gallery", {
+      url,
+      site: siteSelect.value || null,
+    });
+    renderGalleryResult(out);
+    const eligible = out.images.filter((i) => i.state === "eligible").length;
+    setStatus(`gallery · ${out.images.length} image(s) · ${eligible} eligible`);
+    captureNoteEl.textContent = out.stored
+      ? `Gallery set saved as post #${out.post_id}. Open it in Browse to download the set.`
+      : "Gallery parsed but not saved: the selected site is not a gallery in the registry.";
+    if (out.stored) await refreshPosts();
+  } catch (e) {
+    captureNoteEl.textContent = `gallery capture failed: ${e}`;
+    setStatus(`gallery capture failed: ${e}`);
+  } finally {
+    galleryBtn.disabled = false;
+  }
+}
+
+function renderGalleryResult(out) {
+  captureResultEl.hidden = false;
+  const images = (out.images || [])
+    .map((img) => {
+      const name = String(img.url).split("/").pop() || img.url;
+      return `<span class="chip ${escapeHtml(img.state)}" title="${escapeHtml(img.url)}${
+        img.reason ? " — " + escapeHtml(img.reason) : ""
+      }">${escapeHtml(name)}${img.reason ? " · " + escapeHtml(img.reason) : ""}</span>`;
+    })
+    .join("");
+  captureResultEl.innerHTML = `
+    <div class="cap-title">${escapeHtml(out.title || "(no title)")}${
+      out.stored ? ` · saved as post #${out.post_id}` : " · not saved (site is not a gallery in the registry)"
+    }</div>
+    <div class="cap-meta">
+      <span>${escapeHtml(out.url)}</span>
+      <span>author: ${escapeHtml(out.author || "—")}</span>
+      <span>posted: ${escapeHtml(out.posted_at || "—")}</span>
+    </div>
+    <div class="cap-imgs">${images || '<span class="chip">no images captured</span>'}</div>`;
+}
+
 // ---------- Post pane (Phase 3 + Phase 5) ----------
 async function openPost(post) {
   currentPost = post;
@@ -488,6 +541,8 @@ function renderPost() {
   if (!d) return;
   const fmt = d.formats[selectedFormat] || null;
   const canDownload = sidecars.ready && !!fmt;
+  const isGallery = d.host_kind === "gallery";
+  const canDownloadSet = isGallery && d.inline_images.some((i) => i.state === "eligible");
 
   const formatsHtml = d.formats.length
     ? d.formats
@@ -562,12 +617,22 @@ function renderPost() {
           <div class="formats" role="radiogroup">${formatsHtml}</div>
           ${gateNote}
           <div class="download-row">
-            <button class="primary" id="download-btn" type="button" ${
-              canDownload ? "" : "disabled"
-            }>Download</button>
-            <button id="resolve-again" type="button" ${sidecars.ready ? "" : "disabled"}>Re-resolve</button>
+            ${
+              isGallery
+                ? `<button class="primary" id="download-set-btn" type="button" ${
+                    canDownloadSet ? "" : "disabled"
+                  }>Download set</button>`
+                : `<button class="primary" id="download-btn" type="button" ${
+                    canDownload ? "" : "disabled"
+                  }>Download</button>`
+            }
+            <button id="resolve-again" type="button" ${isGallery || sidecars.ready ? "" : "disabled"}>Re-resolve</button>
           </div>
-          <div class="mini-note">Resolve is cached in memory for 10 min. A CDN 403 drops the entry. Nothing is saved across restarts.</div>
+          <div class="mini-note">${
+            isGallery
+              ? "Gallery set downloads use native fetch with the shared cookie jar and the post as referer, through .part files. Rejected images keep their badge."
+              : "Resolve is cached in memory for 10 min. A CDN 403 drops the entry. Nothing is saved across restarts."
+          }</div>
         </div>
         <div class="panel">
           <h3>Resolve info</h3>
@@ -602,6 +667,7 @@ function renderPost() {
   });
   postEl.querySelector("#resolve-again")?.addEventListener("click", () => forceResolve());
   postEl.querySelector("#download-btn")?.addEventListener("click", () => startDownload());
+  postEl.querySelector("#download-set-btn")?.addEventListener("click", () => startGalleryDownload());
   loadInlineImages(d);
 }
 
@@ -651,6 +717,28 @@ async function startDownload() {
     showPane("downloads");
   } catch (e) {
     setStatus(`download not started: ${e}`);
+    const box = document.createElement("div");
+    box.className = "error-box";
+    box.style.marginTop = "10px";
+    box.textContent = e;
+    postEl.querySelector(".panel")?.appendChild(box);
+  }
+}
+
+async function startGalleryDownload() {
+  const d = currentDetail;
+  if (!d) return;
+  try {
+    const rows = await invoke("start_gallery_download", { postId: d.post_id });
+    const rejected = rows.filter((r) => r.state === "rejected").length;
+    setStatus(
+      `queued ${rows.length - rejected} image download(s)${
+        rejected ? `, ${rejected} rejected by filter` : ""
+      }`
+    );
+    showPane("downloads");
+  } catch (e) {
+    setStatus(`set download not started: ${e}`);
     const box = document.createElement("div");
     box.className = "error-box";
     box.style.marginTop = "10px";
@@ -830,6 +918,7 @@ window.addEventListener("keydown", (e) => {
 });
 openCaptureBtn.addEventListener("click", () => openCaptureWindow());
 captureBtn.addEventListener("click", () => runCapture());
+galleryBtn.addEventListener("click", () => runGalleryCapture());
 captureUrlEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") openCaptureWindow();
 });

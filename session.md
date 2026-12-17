@@ -8,8 +8,9 @@ Last updated: 2026-12-17
 - Spec: `project.md`.
 - Done and committed: Phase 0 (0.1-0.6), Phase 1 (1.1-1.5), Phase 2 (2.1-2.4), Phase 3 (3.1-3.5),
   Phase 4 (4.1-4.8, commit `ac53882`), Phase 4 wiring (commands + Downloads pane),
-  Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path).
-- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled), Phase 7 (gallery path),
+  Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path),
+  Phase 7 (7.1-7.3 gallery path).
+- Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled),
   Phase 8 (registry maintenance), Phase 9 (hardening and packaging).
 - Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
@@ -26,6 +27,7 @@ Last updated: 2026-12-17
 | Commit | Step |
 | --- | --- |
 | `4cef6f2` | 6.1-6.8 IPS capture: webview profile, CF wait/retry, capture.js, spoilers, thumb rule, HEAD+lightbox, attribution, topic paging, cookie export |
+| Phase 7 commit | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
@@ -129,6 +131,51 @@ Last updated: 2026-12-17
   `site = "fsiblog"` would store a post under fsiblog; with an unknown/missing site it
   returns the capture to the UI and writes no rows.
 
+## Phase 7 gallery path
+
+- Live site facts (2026-12-17): `https://sexsagar.com/` is 200, no Cloudflare challenge,
+  cards are `article.card` with link `a.card-link` to `/gallery/<slug>/`. Root `/page/N/` is
+  404; the paginated listing is on category pages, e.g.
+  `/category/indian-amateur/?page=1` and `?page=2` (different sets, 25 cards each) with
+  `<link rel="next" href=".../?page=2">`.
+- Gallery post page: `ImageGallery` JSON-LD carries `name`, `datePublished`,
+  `numberOfItems`, and `image[]` `ImageObject.contentUrl` for all originals. HTML also has
+  `a[href*="/author/"]` and `time[datetime]`. Originals live at
+  `/images/galleries/.../NN.jpg`; the server can send WebP bytes with a `.jpg` URL
+  (`filter::check_bytes` accepts them; `image_dims` has no WebP reader so dims are `None`).
+  Range requests return 206.
+- `registry/sites.toml`: added `sexsagar` (`platform = "gallery"`, `content_type = "image"`,
+  `family = ["sexsagar.com"]`, `listing = "/category/indian-amateur/?page={n}"`,
+  `card_sel = "article.card"`, `post_sel = "a.card-link"`,
+  `pagination = "link[rel=next], a[rel=next]"`, `requires_webview = false`).
+- `src/capture/gallery.rs`: `parse_gallery_set` reads `ImageGallery` JSON-LD (no `img.src`),
+  title/author/date fallbacks, URL filter pass marks rejected images with a reason and keeps
+  them in the set. `fetch_gallery_set` uses the paced `Http` client. `replace_inline_assets`
+  and `store_gallery_set` store the set as `inline` assets (poster kept).
+- `src/download/gallery.rs`: `download_image` fetches with the shared jar and post referer,
+  applies `check_bytes` + `image_dims`/`check_dims` (and URL filter before it), writes through
+  `PartFile` in 64 KiB chunks, syncs, renames atomically, then re-reads and verifies the file.
+  Resume uses `.part` length plus `Http::get_range_bytes` (`Range: bytes=N-`); a 200 reply
+  restarts the part. Rejected/failed/cancelled downloads keep no file or `.part`.
+- `src/crawl/http.rs`: added private `fetch_raw_range` and `get_range_bytes` with the same
+  host pacing.
+- `src/app/gallery_cmds.rs`: commands `capture_gallery(url, site)` (7.1) and
+  `start_gallery_download(post_id)` (7.2) which creates one download row per image (rejected
+  images become `rejected` rows with reason and no request) and runs `spawn_image_job` behind
+  the 2-global / 1-per-host limiter. Pause keeps `.part`; cancel deletes it.
+- `src/app/media.rs`: `resolve_post` now reads `sites.platform`; gallery posts skip yt-dlp and
+  return the JSON-LD set as inline images with `host_kind = "gallery"`. `resume_download`
+  routes `assets.kind = 'inline'` rows to `spawn_image_job` instead of yt-dlp.
+- UI: Browse capture bar has a Capture gallery button and result strip. Post pane shows
+  `Download set` for gallery posts. `node --check src/ui/main.js` passes. Not opened by eye.
+- Tests: full `cargo test --lib` 79 passed, 0 failed, 3 ignored. Live check
+  `cargo test --lib live_sexsagar -- --ignored --nocapture`: listing page 1 -> first card
+  `/gallery/rekha-from-chandigarh-in-steamy-bathroom-bliss-20261214/` -> set total 10,
+  eligible 10, all 10 downloaded, no `.part` left, re-read filter check passed, folder held
+  exactly 10 files. Phase 7 check met.
+- Notes: sexsagar listing cards usually carry only `img src` (no `data-src`), so the parser
+  stores no poster for them per rule 3; gallery posts store the set images from JSON-LD.
+
 ## Checks seen so far
 
 - Unit tests: 71 passed, 0 failed, 2 ignored (live fsiblog, live local download) after
@@ -231,8 +278,7 @@ Last updated: 2026-12-17
 2. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
    real crawl in Phase 8.
 3. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.
-4. Phase 7: gallery image-set capture and native fetch download with `PartFile` + filters.
-5. Phase 8 and 9: registry hot reload, drift warning, yt-dlp update, family fallback, restart
+4. Phase 8 and 9: registry hot reload, drift warning, yt-dlp update, family fallback, restart
    recovery for queue and crawl, failure taxonomy on every surface, disk-low pause/resume,
    packaging and README.
 

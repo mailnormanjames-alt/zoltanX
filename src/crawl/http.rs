@@ -128,6 +128,16 @@ impl Http {
     /// GET any URL. Holds the host permit and a global permit until the body
     /// is read, so one host never has two requests in flight.
     async fn fetch_raw(&self, url: &str, referer: Option<&str>) -> Result<(u16, String, Vec<u8>)> {
+        self.fetch_raw_range(url, referer, None).await
+    }
+
+    /// GET with an optional `Range: bytes=<start>-` header for native resume.
+    async fn fetch_raw_range(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        range_start: Option<u64>,
+    ) -> Result<(u16, String, Vec<u8>)> {
         let parsed = Url::parse(url).map_err(|e| ZError::Http(format!("url {url}: {e}")))?;
         let host = parsed
             .host_str()
@@ -145,6 +155,9 @@ impl Http {
         let mut req = self.client.get(parsed);
         if let Some(r) = referer {
             req = req.header(reqwest::header::REFERER, r);
+        }
+        if let Some(start) = range_start {
+            req = req.header(reqwest::header::RANGE, format!("bytes={start}-"));
         }
         let resp = req
             .send()
@@ -173,6 +186,19 @@ impl Http {
     /// GET a URL as bytes (posters and later media).
     pub async fn get_bytes(&self, url: &str, referer: Option<&str>) -> Result<BytesResponse> {
         let (status, url, bytes) = self.fetch_raw(url, referer).await?;
+        Ok(BytesResponse { status, url, bytes })
+    }
+
+    /// GET a URL from byte offset `start` with the same host pacing (step 7.2
+    /// native resume). Status 206 carries the rest of the file; 200 means the
+    /// server ignored the range and sent the whole body.
+    pub async fn get_range_bytes(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        start: u64,
+    ) -> Result<BytesResponse> {
+        let (status, url, bytes) = self.fetch_raw_range(url, referer, Some(start)).await?;
         Ok(BytesResponse { status, url, bytes })
     }
 
