@@ -36,6 +36,99 @@ body {
   flex-direction: column;
 }
 
+#app[hidden] {
+  display: none;
+}
+
+/* ---- security lock screen (shown first, covers the app) ---- */
+.lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lock-screen[hidden] {
+  display: none;
+}
+
+.lock-box {
+  width: 320px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+
+.lock-box .brand {
+  font-size: 20px;
+  letter-spacing: 4px;
+}
+
+.lock-title {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lock-box input,
+.registry-body input {
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font: inherit;
+  outline: none;
+}
+
+.lock-box input:focus,
+.registry-body input:focus {
+  border-color: var(--accent);
+}
+
+.registry-body input {
+  max-width: 380px;
+}
+
+#lock-error[hidden] {
+  display: none;
+}
+
+/* ---- confirm modal (secure delete) ---- */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal[hidden] {
+  display: none;
+}
+
+.modal-box {
+  width: 440px;
+  max-width: calc(100vw - 40px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px;
+}
+
+.modal-text {
+  margin-bottom: 12px;
+}
+
 .topbar {
   display: flex;
   align-items: center;
@@ -572,8 +665,20 @@ button.danger:hover {
   font-size: 12px;
 }
 
+.dl-toolbar .dl-note {
+  margin-right: auto;
+}
+
 .dl-toolbar button {
-  margin-left: auto;
+  margin-left: 0;
+}
+
+.dl-toolbar button[hidden] {
+  display: none;
+}
+
+.dl-select {
+  accent-color: var(--accent);
 }
 
 .dl-list {

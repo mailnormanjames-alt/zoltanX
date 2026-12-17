@@ -10,10 +10,9 @@ Last updated: 2026-12-17
   Phase 4 (4.1-4.8, commit `ac53882`), Phase 4 wiring (commands + Downloads pane),
   Phase 5.1 and 5.3 (Post pane and `<video>` player), Phase 6 (6.1-6.8 IPS capture path),
   Phase 7 (7.1-7.3 gallery path), Phase 8 (8.1-8.4 registry maintenance),
-  Phase 9 (9.1-9.4 hardening).
+  Phase 9 (9.1-9.4 hardening), and the security UI directive adapted for this codebase
+  (startup lock, secure delete, clear history).
 - Not done: Phase 5.2 (HLS via a JS player; no hls.js bundled).
-- Security UI directive (startup lock, secure delete, clear history) was deferred until all
-  phases finished; it is adapted for this codebase after Phase 9 (see its section).
 - Worktree: `Read.txt` modified (on purpose); `demo/CRAWL.txt` untracked (not mine, not committed).
 
 ## Demo
@@ -31,7 +30,8 @@ Last updated: 2026-12-17
 | `4cef6f2` | 6.1-6.8 IPS capture: webview profile, CF wait/retry, capture.js, spoilers, thumb rule, HEAD+lightbox, attribution, topic paging, cookie export |
 | `b176a92` | 7.1-7.3 gallery path: sexsagar registry block, JSON-LD image-set capture, native fetch download with `.part`, filters |
 | `c5c50a1` | 8.1-8.4 registry edit + hot reload, drift warning, one-click yt-dlp update + launch check, family fallback with served host log |
-| Phase 9 commit | 9.1-9.4 restart recovery for queue and crawl, failure taxonomy, disk-low pause + auto resume, error surfaces |
+| `2dedf86` | 9.1-9.4 restart recovery for queue and crawl, failure taxonomy, disk-low pause + auto resume, error surfaces |
+| Security commit | security UI directive adapted: startup password lock, secure delete of selected download files, clear history |
 | `c1ccf4b` | app wiring: resolve/download commands, Downloads pane, Post pane and player |
 | `5d591f4` | demo: single-file UI/UX demo with mock data |
 | `ac53882` | 4.1-4.8 download: part writer, yt-dlp runner, progress, verify, limits, restart pause |
@@ -265,20 +265,48 @@ Last updated: 2026-12-17
   Cloudflare forum capture (webview never opened), `_thumb` originals on all four IPS test
   sites (several are dead). These remain open; see Open issues.
 
-## Security UI directive (deferred by user)
+## Security UI directive (adapted for this codebase)
 
-- User added a directive: startup password lock, secure delete of selected files, clear
-  history, with paths `src/App.tsx`, `src/components/Grid.tsx`, `src/modules/History.tsx`,
-  Zustand store and `src-tauri/src/security.rs`, said to exist already.
-- This app has none of those files: UI is plain HTML/CSS/JS in `src/ui/`, Rust backend is
-  in `src/` (no `src-tauri`, no React, no Zustand, no `security.rs`, no `activity_log`
-  table). The directive is to start only when all phases are finished; it was not started
-  in Phase 8. It needs an adapted design for this codebase before coding.
+- The directive named `src/App.tsx`, `src/components/Grid.tsx`, `src/modules/History.tsx`,
+  a Zustand store, `src-tauri/src/security.rs` and an `activity_log` table, and said the
+  backend existed. None of those exist here (plain HTML/CSS/JS UI in `src/ui/`, Rust in
+  `src/`, no React/Zustand/src-tauri, no `activity_log`). The features were built in an
+  adapted form for this app after all phases finished.
+- **Task 1 Startup password lock (hard gate).** `src/security.rs` has a salted iterated
+  SHA-256 hash (100,000 rounds, `security.json` = `{salt, hash, iterations}`) in the app
+  data folder (`security::config_path`), not `~/.zoltan/security.json`. `src/ui/index.html`
+  renders `#lock-screen` first and `#app` starts `hidden` + `body.locked`; CSS covers the
+  whole viewport. `main.js` calls `security_status` before anything else: a hash forces the
+  lock screen, a malformed `security.json` fails closed, and the app is only shown and
+  `bootApp()` run after `unlock` returns true. Enter submits; Esc and app shortcuts are
+  ignored while locked; resizing cannot bypass a fixed overlay. A Security panel in
+  Browse sets/changes/removes the password (`set_password`, `clear_password`,
+  `security_status`, `unlock`; `src/app/security_cmds.rs`).
+- **Task 2 Secure delete.** UI adaptation: real files live in the Downloads pane, so each
+  download row has a checkbox, the toolbar shows `SECURE DELETE (n)` only while items are
+  selected, and a confirmation modal shows the exact text from the directive. Command
+  `secure_delete_selected(asset_ids: Vec<String>)` finds every download path of each asset,
+  overwrites the file and its `.part` with pseudo-random bytes (3 passes, sync each pass),
+  then deletes it with `fs::remove_file` (bypasses the OS Recycle Bin), deletes the `assets`
+  row (downloads rows cascade) and returns the count of files wiped. Decision: 3 passes for
+  all files (covers HDD rule; SSD does extra passes) because disk type detection had no
+  existing helper. UI clears the selection and refreshes the list on confirm.
+- **Task 3 Clear history.** No `History` module or `activity_log` table exists; the app's
+  activity log is the Downloads queue history. Downloads toolbar has `CLEAR ALL HISTORY`;
+  command `clear_activity_log()` deletes `done`, `failed` and `rejected` download rows
+  (active/paused/queued stay), returns the count and the UI list becomes empty.
+- Tests: `cargo test --lib` 97 passed, 0 failed, 3 ignored, 0 warnings. New tests:
+  `sha256_matches_known_vectors`, `password_hash_round_trip_and_wrong_password`,
+  `config_saves_loads_and_fails_on_bad_json`,
+  `wipe_file_overwrites_then_deletes_and_skips_missing`,
+  `secure_delete_wipes_files_and_removes_asset_rows`. `node --check src/ui/main.js` pass.
+- Not viewed by eye: lock screen, modal, security panel and Downloads selection were not
+  tested in the app window. The lock gate and secure delete were tested at unit level only.
 
 ## Checks seen so far
 
-- Unit tests: 92 passed, 0 failed, 3 ignored (live fsiblog, live local download,
-  live sexsagar) after Phase 9, 0 warnings. `node --check` passes for
+- Unit tests: 97 passed, 0 failed, 3 ignored (live fsiblog, live local download,
+  live sexsagar) after the security UI work, 0 warnings. `node --check` passes for
   `src/capture/capture.js` and `src/ui/main.js`.
 - Phase 1 live check (`cargo test live_fsiblog -- --ignored --nocapture`):
   10 pages of fsiblog.dog -> 249 posts rows, 249 distinct URLs, 0 duplicates, stop MaxPages.
@@ -372,10 +400,11 @@ Last updated: 2026-12-17
 
 ## Next steps
 
-1. Build the adapted security UI directive for this codebase (see its section): startup
-   lock from `security.json`, secure delete of selected downloadable files, clear history.
-2. Open the app window and check Browse, Post, Downloads, Registry panel, lock screen and
-   the capture webview by eye; run one real capture on dropmms and fix faults.
+1. Open the app window and check Browse, Post, Downloads, Registry/Security panels, lock
+   screen, secure delete modal and the capture webview by eye; run one real capture on
+   dropmms and fix faults. Test the lock end to end: set a password, close, reopen, unlock.
+2. Confirm the adapted security choices (app data security.json path, Downloads-pane
+   selection instead of Grid, 3 overwrite passes, clear history = finished download rows).
 3. Crawl checks for dropmms/videmms listing blocks (not run yet); confirm selectors with a
    real crawl.
 4. Phase 5.2: bundle a small HLS player or document that mp4 only is supported.

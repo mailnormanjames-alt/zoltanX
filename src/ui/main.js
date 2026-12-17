@@ -31,6 +31,26 @@ const registryTextEl = document.querySelector("#registry-text");
 const registrySaveBtn = document.querySelector("#registry-save");
 const registryReloadBtn = document.querySelector("#registry-reload");
 const registryStatusEl = document.querySelector("#registry-status");
+const lockScreenEl = document.querySelector("#lock-screen");
+const lockPasswordEl = document.querySelector("#lock-password");
+const lockUnlockBtn = document.querySelector("#lock-unlock");
+const lockErrorEl = document.querySelector("#lock-error");
+const securitySummaryEl = document.querySelector("#security-summary");
+const securityPathEl = document.querySelector("#security-path");
+const securityCurrentEl = document.querySelector("#security-current");
+const securityNewEl = document.querySelector("#security-new");
+const securitySaveBtn = document.querySelector("#security-save");
+const securityClearBtn = document.querySelector("#security-clear");
+const securityStatusEl = document.querySelector("#security-status");
+const secureDeleteBtn = document.querySelector("#secure-delete-btn");
+const clearHistoryBtn = document.querySelector("#clear-history-btn");
+const confirmModalEl = document.querySelector("#confirm-modal");
+const confirmTextEl = document.querySelector("#confirm-text");
+const confirmOkBtn = document.querySelector("#confirm-ok");
+const confirmCancelBtn = document.querySelector("#confirm-cancel");
+let selectedAssets = new Set();
+let appBooted = false;
+let pendingConfirm = null;
 let registryDirty = false;
 let captureOpen = false;
 let capturing = false;
@@ -950,8 +970,19 @@ async function refreshDownloads() {
     return;
   }
   downloads.sort((a, b) => b.id - a.id);
+  const ids = new Set(downloads.map((d) => d.asset_id));
+  for (const id of [...selectedAssets]) {
+    if (!ids.has(id)) selectedAssets.delete(id);
+  }
+  updateSecureDeleteButton();
   dlCountEl.textContent = String(downloads.filter((d) => !["done"].includes(d.state)).length);
   renderDownloads();
+}
+
+function updateSecureDeleteButton() {
+  const n = selectedAssets.size;
+  secureDeleteBtn.hidden = n === 0;
+  secureDeleteBtn.textContent = n ? `SECURE DELETE (${n})` : "SECURE DELETE";
 }
 
 function renderDownloads() {
@@ -1010,6 +1041,17 @@ function renderDownloads() {
 
     const actions = document.createElement("div");
     actions.className = "actions";
+    const sel = document.createElement("input");
+    sel.type = "checkbox";
+    sel.className = "dl-select";
+    sel.title = "Select file for secure delete";
+    sel.checked = selectedAssets.has(d.asset_id);
+    sel.addEventListener("change", () => {
+      if (sel.checked) selectedAssets.add(d.asset_id);
+      else selectedAssets.delete(d.asset_id);
+      updateSecureDeleteButton();
+    });
+    actions.appendChild(sel);
     const pill = document.createElement("span");
     pill.className = `pill ${d.state}`;
     pill.textContent = d.state;
@@ -1109,6 +1151,7 @@ window.addEventListener("resize", () => {
 });
 crawlBtn.addEventListener("click", () => startCrawl());
 window.addEventListener("keydown", (e) => {
+  if (document.body.classList.contains("locked")) return;
   if (e.key !== "Escape") return;
   if (capturing) {
     invoke("cancel_capture").catch(() => {});
@@ -1159,6 +1202,145 @@ galleryBtn.addEventListener("click", () => runGalleryCapture());
 captureUrlEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") openCaptureWindow();
 });
+// ---------- startup lock, security panel, secure delete (security UI) ----------
+function showLockError(msg) {
+  lockErrorEl.hidden = false;
+  lockErrorEl.textContent = msg;
+}
+
+function showLock() {
+  document.body.classList.add("locked");
+  lockScreenEl.hidden = false;
+  document.querySelector("#app").hidden = true;
+}
+
+function hideLock() {
+  document.body.classList.remove("locked");
+  lockScreenEl.hidden = true;
+  document.querySelector("#app").hidden = false;
+}
+
+async function tryUnlock() {
+  const password = lockPasswordEl.value;
+  if (!password) {
+    showLockError("Enter a password");
+    return;
+  }
+  lockUnlockBtn.disabled = true;
+  try {
+    const ok = await invoke("unlock", { password });
+    if (ok) {
+      lockPasswordEl.value = "";
+      lockErrorEl.hidden = true;
+      hideLock();
+      await bootApp();
+    } else {
+      showLockError("Wrong password");
+      lockPasswordEl.select();
+    }
+  } catch (e) {
+    showLockError(String(e));
+  } finally {
+    lockUnlockBtn.disabled = false;
+  }
+}
+
+async function loadSecurity() {
+  try {
+    const st = await invoke("security_status");
+    securitySummaryEl.textContent = st.locked ? "lock: on" : "lock: off";
+    securityPathEl.textContent = st.path;
+    securityStatusEl.textContent = st.error
+      ? `error: ${st.error}`
+      : st.locked
+        ? "Password lock is on."
+        : "No password set.";
+  } catch (e) {
+    securityStatusEl.textContent = `security status failed: ${e}`;
+  }
+}
+
+function askConfirm(text, onOk) {
+  confirmTextEl.textContent = text;
+  pendingConfirm = onOk;
+  confirmModalEl.hidden = false;
+}
+
+function closeConfirm() {
+  confirmModalEl.hidden = true;
+  pendingConfirm = null;
+}
+
+lockUnlockBtn.addEventListener("click", () => tryUnlock());
+lockPasswordEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") tryUnlock();
+});
+confirmOkBtn.addEventListener("click", () => {
+  const fn = pendingConfirm;
+  closeConfirm();
+  if (fn) fn();
+});
+confirmCancelBtn.addEventListener("click", closeConfirm);
+
+securitySaveBtn.addEventListener("click", async () => {
+  try {
+    await invoke("set_password", {
+      current: securityCurrentEl.value || null,
+      newPassword: securityNewEl.value,
+    });
+    securityCurrentEl.value = "";
+    securityNewEl.value = "";
+    setStatus("password saved; lock is on for the next launch");
+    await loadSecurity();
+  } catch (e) {
+    securityStatusEl.textContent = `set password failed: ${e}`;
+    setStatus(`set password failed: ${e}`);
+  }
+});
+
+securityClearBtn.addEventListener("click", async () => {
+  try {
+    await invoke("clear_password", { current: securityCurrentEl.value });
+    securityCurrentEl.value = "";
+    setStatus("password lock removed");
+    await loadSecurity();
+  } catch (e) {
+    securityStatusEl.textContent = `remove lock failed: ${e}`;
+    setStatus(`remove lock failed: ${e}`);
+  }
+});
+
+secureDeleteBtn.addEventListener("click", () => {
+  const ids = [...selectedAssets];
+  if (ids.length === 0) return;
+  askConfirm(
+    "This will overwrite the files with random data and permanently delete them. This cannot be undone.",
+    async () => {
+      try {
+        const n = await invoke("secure_delete_selected", { assetIds: ids.map(String) });
+        selectedAssets = new Set();
+        setStatus(`securely deleted ${n} file(s)`);
+      } catch (e) {
+        setStatus(`secure delete failed: ${e}`);
+      }
+      updateSecureDeleteButton();
+      await refreshDownloads();
+    }
+  );
+});
+
+clearHistoryBtn.addEventListener("click", async () => {
+  try {
+    const n = await invoke("clear_activity_log");
+    selectedAssets = new Set();
+    setStatus(`cleared ${n} history row(s)`);
+  } catch (e) {
+    setStatus(`clear history failed: ${e}`);
+  }
+  updateSecureDeleteButton();
+  await refreshDownloads();
+});
+
 cleanupBtn.addEventListener("click", async () => {
   try {
     const n = await invoke("cleanup_parts");
@@ -1169,7 +1351,9 @@ cleanupBtn.addEventListener("click", async () => {
   await refreshDownloads();
 });
 
-window.addEventListener("DOMContentLoaded", async () => {
+async function bootApp() {
+  if (appBooted) return;
+  appBooted = true;
   await onPosterUpdated();
   await onCrawlProgress();
   await onDownloadEvents();
@@ -1179,5 +1363,30 @@ window.addEventListener("DOMContentLoaded", async () => {
   await refreshSidecars();
   await refreshDownloads();
   await loadRegistry();
+  await loadSecurity();
   await refreshResumeInfo();
+}
+
+// The lock overlay is in the HTML from the first paint. The app stays hidden
+// until security_status says there is no password or unlock succeeds.
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    const st = await invoke("security_status");
+    if (st.error) {
+      showLock();
+      showLockError(`security config error: ${st.error}`);
+      return;
+    }
+    if (st.locked) {
+      showLock();
+      lockPasswordEl.focus();
+      return;
+    }
+  } catch (e) {
+    showLock();
+    showLockError(`security check failed: ${e}`);
+    return;
+  }
+  hideLock();
+  await bootApp();
 });

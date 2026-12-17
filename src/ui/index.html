@@ -7,8 +7,17 @@
     <title>ZOLTAN</title>
     <script type="module" src="/main.js" defer></script>
   </head>
-  <body>
-    <main id="app">
+  <body class="locked">
+    <div id="lock-screen" class="lock-screen" role="dialog" aria-modal="true" aria-label="ZOLTAN lock screen">
+      <div class="lock-box">
+        <div class="brand">ZOLTAN</div>
+        <div class="lock-title">Enter password to unlock</div>
+        <input id="lock-password" type="password" autocomplete="current-password" placeholder="Password" />
+        <button id="lock-unlock" type="button" class="primary">Unlock</button>
+        <div id="lock-error" class="error-box" hidden></div>
+      </div>
+    </div>
+    <main id="app" hidden>
       <header class="topbar">
         <span class="brand">ZOLTAN</span>
         <select id="site-select" title="Site"></select>
@@ -41,6 +50,20 @@
             </div>
           </div>
         </details>
+        <details id="security-panel" class="registry-panel">
+          <summary>Security <span id="security-summary" class="mini-note"></span></summary>
+          <div class="registry-body">
+            <div id="security-path" class="mini-note"></div>
+            <input id="security-current" type="password" autocomplete="current-password" placeholder="Current password (needed to change or remove)" />
+            <input id="security-new" type="password" autocomplete="new-password" placeholder="New password" />
+            <div class="registry-actions">
+              <button id="security-save" type="button" class="small">Set password</button>
+              <button id="security-clear" type="button" class="small danger">Remove lock</button>
+              <span id="security-status" class="mini-note"></span>
+            </div>
+            <div class="mini-note">When security.json exists, the lock screen shows at every launch before the app.</div>
+          </div>
+        </details>
         <div class="capture-bar">
           <input id="capture-url" type="url" placeholder="Topic or gallery URL (https://…)" />
           <input id="capture-page" type="number" min="1" value="1" title="Topic page" />
@@ -58,10 +81,21 @@
       <section id="downloads-pane" class="pane">
         <div class="dl-toolbar">
           <span class="dl-note">2 active max · 1 per host · pause, resume or cancel any item</span>
+          <button id="secure-delete-btn" type="button" class="small danger" hidden>SECURE DELETE</button>
+          <button id="clear-history-btn" type="button" class="small">CLEAR ALL HISTORY</button>
           <button id="cleanup-btn" type="button" class="small">Clean stale part files</button>
         </div>
         <div id="dl-list" class="dl-list"></div>
       </section>
     </main>
+    <div id="confirm-modal" class="modal" hidden>
+      <div class="modal-box" role="dialog" aria-modal="true">
+        <div id="confirm-text" class="modal-text"></div>
+        <div class="download-row">
+          <button id="confirm-ok" type="button" class="primary">Confirm</button>
+          <button id="confirm-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>

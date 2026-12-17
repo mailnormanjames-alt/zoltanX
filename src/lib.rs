@@ -9,6 +9,7 @@ mod error;
 mod logging;
 mod registry;
 mod resolve;
+mod security;
 mod sidecar;
 
 use std::sync::Mutex;
@@ -126,6 +127,12 @@ pub fn run() {
             app::registry_cmds::get_registry,
             app::registry_cmds::reload_registry,
             app::registry_cmds::save_registry,
+            app::security_cmds::security_status,
+            app::security_cmds::unlock,
+            app::security_cmds::set_password,
+            app::security_cmds::clear_password,
+            app::security_cmds::secure_delete_selected,
+            app::security_cmds::clear_activity_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
