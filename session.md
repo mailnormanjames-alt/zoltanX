@@ -213,6 +213,16 @@ Last updated: 2026-12-17
   HTTP probes, crawl not run against them.
 - Tests: `cargo test` 71 passed, 1 failed (`ensure_in_copies_once_and_keeps_edits` expected
   1 shipped site); fixed the count to 3 and reran `cargo test --lib registry::`: 7 passed.
+- Second user site list checked (DoH + HTTP): no new live forum found. Dead NXDOMAIN:
+  mmsshunt.com, 1-dropopms.com and 1dropmms variants, indianmms.hot, mmschatter.com,
+  bollywoodleaks.net, desimmms.fun, xlocak.com, fanmms.in, indiansoftxx.com, soulfans.in,
+  indianxlovers.com, kollywoodleaks.com, punjabimms.com, exposedindia.net. Parked/ad/dead:
+  mmshub.net (302 to surveymrs.com), desiwire.com (adblock lander, bad TLS cert),
+  bhojpurimms.com (BunnyCDN unconfigured 403, bad TLS cert), desimmms.com (for-sale page),
+  mmshub.com and soulfans.com (HugeDomains for sale), tamilmv.com (lander),
+  tamilmv.net and tamilrockers.com (ad redirect script), tamilrockers.ws/.net (410),
+  tamilmv.me (no A record), 1tamilmv.tf/.yt (court deny page), 1tamilmv.bond (no DNS).
+  No new site blocks were added; only videmms.com from the list was already added.
 
 ## Next steps
 
