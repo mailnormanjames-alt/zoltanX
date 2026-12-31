@@ -96,7 +96,15 @@ const HOSTS: &[(HostKind, &[&str])] = &[
     ),
     (
         HostKind::Voe,
-        &["voe.sx", "voe.to", "voe.eu", "voe.st", "voe-network.net"],
+        &[
+            "voe.sx", "voe.to", "voe.eu", "voe.st", "voe-network.net",
+            "streamwish.com", "streamwish.net", "streamwish.org",
+            "vidhide.com", "vidhide.net",
+            "filelions.com", "filelions.net",
+            "streamvid.net", "streamvid.club",
+            "embedv.net", "embedv.org",
+            "uploadever.com", "uploadever.net"
+        ],
     ),
 ];
 

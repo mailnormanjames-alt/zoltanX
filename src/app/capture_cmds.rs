@@ -17,6 +17,7 @@ use crate::db::posts;
 
 pub const CAPTURE_LABEL: &str = "capture";
 const CAPTURE_JS: &str = include_str!("../capture/capture.js");
+const INTERCEPT_JS: &str = include_str!("../capture/intercept.js");
 const POLL_MS: u64 = 500;
 const MAX_POLLS: usize = 90; // ~45 s per phase
 const MAX_CF_POLLS: usize = 12; // ~6 s of challenge before the one retry
@@ -389,6 +390,49 @@ pub async fn export_capture_cookies(
         .get_webview_window(CAPTURE_LABEL)
         .ok_or_else(|| "capture window is not open".to_string())?;
     export_cookies(&app, &win, parsed.as_str()).await
+}
+
+/// Try to extract a direct video URL from an embed page using a hidden
+/// webview when yt-dlp cannot handle the host.
+#[tauri::command]
+pub async fn intercept_video_url(
+    app: State<'_, AppState>,
+    handle: tauri::AppHandle,
+    embed_url: String,
+) -> Result<String, String> {
+    let parsed = check_http_url(&embed_url)?;
+    const LABEL: &str = "intercept";
+    if let Some(win) = handle.get_webview_window(LABEL) {
+        let _ = win.close();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let dir = profile_dir(&app.data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let init = format!("{}\n{}", capture_js(), INTERCEPT_JS);
+    let win = WebviewWindowBuilder::new(&handle, LABEL, WebviewUrl::External(parsed.clone()))
+        .title("ZOLTAN — intercept")
+        .inner_size(800.0, 600.0)
+        .visible(false)
+        .data_directory(dir)
+        .initialization_script(&init)
+        .build()
+        .map_err(|e| format!("intercept window: {e}"))?;
+
+    let mut found: Option<String> = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let js = "JSON.stringify(window.__zoltanVideoUrls || [])";
+        if let Ok(raw) = eval_json(&win, js).await {
+            if let Ok(urls) = serde_json::from_str::<Vec<String>>(&raw) {
+                if let Some(u) = urls.into_iter().find(|u| u.contains(".m3u8") || u.contains(".mp4")) {
+                    found = Some(u);
+                    break;
+                }
+            }
+        }
+    }
+    let _ = win.close();
+    found.ok_or_else(|| "no video url intercepted".into())
 }
 
 #[cfg(test)]

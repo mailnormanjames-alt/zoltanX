@@ -105,8 +105,11 @@ function failureHint(reason) {
   if (r.includes("cloudflare")) {
     return "Cloudflare blocked the request. Open the capture webview, pass the check, then retry.";
   }
-  if (r.includes("extractor outdated") || r.includes("unsupported url")) {
+  if (r.includes("extractor outdated")) {
     return "yt-dlp needs an update. Use Update yt-dlp.";
+  }
+  if (r.includes("unsupported host")) {
+    return "This host is not supported by the app.";
   }
   if (r.includes("expired") || r.includes("403")) {
     return "Signed URL expired. Re-resolve the post, then retry.";

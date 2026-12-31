@@ -179,17 +179,17 @@ fn kind_label(kind: HostKind) -> &'static str {
 }
 
 /// Step 9.2: normalize raw error text to the failure names in PROJECT.md §15
-/// (`blocked by Cloudflare`, `extractor outdated`, `insufficient space`,
-/// `expired`, `truncated`). Other text is returned unchanged.
+/// (`blocked by Cloudflare`, `extractor outdated`, `unsupported host`,
+/// `insufficient space`, `expired`, `truncated`). Other text is returned unchanged.
 pub fn normalize_reason(raw: &str) -> String {
     let l = raw.to_ascii_lowercase();
     if l.contains("cloudflare") || l.contains("challenge") {
         return "blocked by Cloudflare".into();
     }
-    if l.contains("unsupported url")
-        || l.contains("unable to extract")
-        || l.contains("no video formats")
-    {
+    if l.contains("unsupported url") {
+        return "unsupported host".into();
+    }
+    if l.contains("unable to extract") || l.contains("no video formats") {
         return "extractor outdated".into();
     }
     if l.contains("insufficient space")
@@ -229,6 +229,7 @@ fn model_err<E: std::fmt::Display>(e: E) -> String {
 #[tauri::command]
 pub async fn resolve_post(
     app: State<'_, AppState>,
+    handle: tauri::AppHandle,
     post_id: i64,
     force: Option<bool>,
 ) -> Result<PostDetail, String> {
@@ -390,7 +391,51 @@ pub async fn resolve_post(
             .map_err(|e| format!("resolve task: {e}"))?;
             match res {
                 Ok(info) => resolve_info = Some(info),
-                Err(e) => resolve_error = Some(map_resolve_error(e.to_string())),
+                Err(e) => {
+                    let raw_error = e.to_string();
+                    let reason = normalize_reason(&raw_error);
+                    let lower_error = raw_error.to_ascii_lowercase();
+
+                    if reason == "unsupported host"
+                        || reason == "extractor outdated"
+                        || lower_error.contains("unsupported")
+                        || lower_error.contains("extractor")
+                        || lower_error.contains("outdated")
+                    {
+                        tracing::error!(url = %url, error = %e, "Track B triggered because yt-dlp failed with this error");
+                        tracing::info!(url = %embed.url, reason = %reason, "yt-dlp failed, attempting Track B network intercept");
+
+                        match crate::app::capture_cmds::intercept_video_url(
+                            app.clone(),
+                            handle.clone(),
+                            embed.url.clone(),
+                        )
+                        .await
+                        {
+                            Ok(intercepted_url) => {
+                                tracing::info!(intercepted_url = %intercepted_url, "Track B intercept successful");
+                                resolve_info = Some(ResolveInfo {
+                                    direct_url: intercepted_url,
+                                    format_id: Some("intercept".into()),
+                                    filesize: None,
+                                    duration,
+                                    title: page.title.clone(),
+                                    formats: vec![],
+                                });
+                                resolve_error = None;
+                            }
+                            Err(intercept_error) => {
+                                tracing::warn!(url = %embed.url, error = %intercept_error, "Track B intercept failed");
+                                resolve_error = Some(format!(
+                                    "Track B fallback failed: {}",
+                                    intercept_error
+                                ));
+                            }
+                        }
+                    } else {
+                        resolve_error = Some(map_resolve_error(raw_error));
+                    }
+                }
             }
         }
     } else {
@@ -1173,7 +1218,7 @@ mod tests {
 
     #[test]
     fn errors_map_to_failure_taxonomy() {
-        assert!(map_resolve_error("ERROR: Unsupported URL: x".into()).starts_with("extractor outdated"));
+        assert_eq!(map_resolve_error("ERROR: Unsupported URL: x".into()), "unsupported host");
         assert_eq!(
             map_resolve_error("blocked by cloudflare challenge".into()),
             "blocked by Cloudflare"
@@ -1183,7 +1228,7 @@ mod tests {
 
     #[test]
     fn failure_taxonomy_normalizes_known_errors() {
-        assert_eq!(normalize_reason("ERROR: Unsupported URL: x"), "extractor outdated");
+        assert_eq!(normalize_reason("ERROR: Unsupported URL: x"), "unsupported host");
         assert_eq!(normalize_reason("blocked by cloudflare challenge"), "blocked by Cloudflare");
         assert_eq!(normalize_reason("HTTP 403 Forbidden"), "expired");
         assert_eq!(normalize_reason("No space left on device"), "insufficient space");

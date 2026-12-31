@@ -1,0 +1,125 @@
+
+Continue to Phase 6 - Implement IPS path (webview with Cloudflare challenges, spoilers, attribution)
+Verify the build/test - Try to build the project and run existing tests
+Review Definition of Done - Check all remaining milestone checks from build.md
+Focus on registry/maintenance - Phase 8 hardening features (drift warning, family fallback)
+Explore another area - Specify what aspect you'd like to work on = 
+
+Problem Analysis
+Problem 1: Adding New Sites to the Crawler
+Current state (from session.md):
+Registry has only 4 sites: fsiblog, dropmms, videmms, sexsagar
+Many user-suggested domains are dead (NXDOMAIN) — 20+ domains checked, only videmms.com was live
+Adding a site requires hand-editing raw TOML with CSS selectors you have to figure out yourself
+The Registry panel is just a raw textarea — no validation feedback until you hit Save
+No guided workflow for discovering a new site's structure
+What's missing:
+No "Add Site" wizard that auto-detects platform class and selectors
+No site health check / liveness probe before adding
+No test-crawl-before-commit step
+No visual selector picker
+Problem 2: Doesn't Play Many Videos from Streaming Sites
+Current state (from session.md, explicit quotes):
+"Phase 3 live check: still no live doodstream post found. The fsiblog post tested embeds streamfile.net, which bundled yt-dlp rejects as 'Unsupported URL'."
+"Player requests the direct URL from the webview without the app cookie jar or referer, so some hosts may refuse playback."
+The resolve chain (project.md §8):
+post HTML → find embed iframe → match host → yt-dlp --dump-json → direct URL
+
+Host matchers (resolve/hosts.rs): Only 5 named hosts + generic:
+doodstream, streamtape, mixdrop, filemoon, voe
+What breaks:
+streamfile.net — not in yt-dlp at all → "Unsupported URL"
+Player has no referer/cookies — hosts refuse playback
+No fallback when yt-dlp fails — just errors out
+Many Indian desi forums use obscure embed hosts that rotate frequently (streamwish, vidhide, filelions, streamvid, embedv.net, etc.)
+Plan
+Track A — Site Addition (UI + Backend)
+Step
+What
+Gate
+A.1
+Site Probe — User pastes URL → app fetches it, classifies platform (wp_tube/ips/gallery) by detecting markers: IPS has ipsStreamItem/ipsEmbed, gallery has JSON-LD ImageGallery, wp_tube has /page/{n}/ + article.loop-video
+Probe returns {platform, title, card_count, needs_webview}
+A.2
+Auto-detect selectors — From the fetched HTML, extract: card_sel, poster_attr, post_sel, pagination, listing pattern. Show detected selectors in an editable form
+User can see and edit each field
+A.3
+Test crawl (1 page) — Run the listing parser on page 1 with the proposed selectors. Show results: N cards found, N posters extracted, N post URLs
+Must find ≥1 card with a poster
+A.4
+Family detection — Check if the domain has common TLD variants (.com/.net/.dog/.fun) that resolve. Offer to add them as family members
+DNS check for each variant
+A.5
+Save to registry — Write the validated block to sites.toml, hot-reload, confirm in site switcher
+Site appears and crawls
+A.6
+Site Health Dashboard — New panel showing all registered sites: live/dead status, last crawl time, drift warnings, family member health, card count per crawl
+Visible in Browse pane
+Track B — Streaming Playback (Resolve + Player)
+Step
+What
+Gate
+B.1
+Extended host matcher — Add 10+ more embed hosts to resolve/hosts.rs: streamwish, vidhide, filelions, streamvid, embedv.net, uploadever, streamtape alternatives. Each with a URL pattern match
+Host matcher returns known for 15+ hosts
+B.2
+Webview video intercept — For hosts yt-dlp can't handle: open embed URL in capture webview, inject a script that: (a) watches for <video> elements and their src/source children, (b) intercepts fetch() and XMLHttpRequest for .m3u8/.mp4 URLs, (c) hooks HTMLMediaElement.prototype.play to capture the resolved src. Returns the actual playable URL
+Returns a direct URL for a streamfile.net embed
+B.3
+Resolve fallback chain — New resolve order: (1) direct .mp4 on page → use it, (2) known host + yt-dlp → use it, (3) known host + yt-dlp fails → try webview intercept, (4) unknown host → webview intercept, (5) all fail → extractor outdated
+A streamfile.net post resolves via webview intercept
+B.4
+Player with proper headers — Instead of <video src="url"> directly, route video requests through a Rust HTTP handler that adds Referer and cookies from the jar. The <video> tag points to http://localhost:<port>/proxy/<encoded_url> which streams bytes with correct headers
+Playback works for a host that previously refused
+B.5
+Embed host auto-discovery — When a post has an unknown embed host, log it. After N occurrences, surface it as "unknown host seen N times — add to matcher?" in the drift/status area
+Unknown hosts are visible and countable
+B.6
+HLS manifest proxy — For .m3u8 streams, proxy the manifest through Rust so segment URLs are rewritten with proper referer. hls.js already bundled (Phase 5.2)
+An HLS stream plays end-to-end
+Track C — UI Surfaces
+Step
+What
+C.1
+Add Site button in Browse toolbar → opens the A.1–A.5 wizard as a modal/panel
+C.2
+Site Health panel — collapsible, shows each site's status, last crawl, drift, family members
+C.3
+Resolve diagnostics in Post pane — shows which resolve step succeeded/failed, host name, fallback used
+C.4
+Unknown host tracker — small badge showing "3 unknown embed hosts seen this session" with expandable list
+Implementation Order
+
+
+B.1 → B.2 → B.3    (fix playback first — most impactful)
+A.1 → A.2 → A.3    (site wizard — enables growth)
+B.4 → B.5 → B.6    (player hardening)
+A.4 → A.5 → A.6    (site health)
+C.1 → C.2 → C.3 → C.4  (UI surfaces last)
+
+
+Rationale: Fix streaming playback first because it unblocks the existing 4 sites. Then add the site wizard so users can grow the registry. Then harden the player. UI surfaces come last because they depend on the backend being solid.
+Key Decisions Needed From You
+Webview intercept (B.2) — This is the biggest new piece. It means injecting JS into embed pages to steal the video URL. The spec says "Nothing proxies video bytes through the webview" (project.md §4) but B.4 would proxy through Rust. Are you OK with that deviation?
+Host matcher scope (B.1) — Should I research current live embed hosts used by fsiblog/dropmms right now to build a real list, or use a generic "any iframe → try yt-dlp → fallback to webview" approach?
+Site wizard fidelity (A.2) — Full auto-detect of CSS selectors from HTML is hard and fragile. Alternative: a simpler form where the user pastes a sample card's HTML and the wizard suggests selectors. Which approach do you prefer?
+Scope —  implement all of this, or start with just Track B (fix streaming) since that's the more painful problem right now?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

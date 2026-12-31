@@ -198,6 +198,7 @@ Esc cancels the crawl, kills the resolver, cleans `.part`. Elapsed timer, no ETA
 |---|---|
 | Cloudflare unresolved | `blocked by Cloudflare`, offer retry, do not return zero |
 | Extractor broken | `extractor outdated`, offer yt-dlp update |
+| Unsupported host | `unsupported host`, no yt-dlp update |
 | Signed URL 403 | re-resolve once, then `expired` |
 | Selector miss on known site | log + `selector drift`, keep crawling |
 | Disk below preflight | `insufficient space`, pause queue |

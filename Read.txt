@@ -16,3 +16,860 @@ second concurrent request to the same host.
 
 When a step's spec is silent, ask. Do not invent a schema, a selector, or a host
 API. Start at step 0.1.
+
+# KICKOFF PROMPT
+
+Read PROJECT.md and BUILD.md in full before writing anything. Then work BUILD.md
+top to bottom, one step per commit, in the exact numbered order. Do not skip,
+merge, or reorder steps. Do not start a step until the previous check passes.
+
+Rules that are never negotiable:
+
+- Never read `img.src`. Use `data-src`, `data-orig-file`, or `href`.
+- No network call on the UI thread.
+- No download code before the `.part` writer exists.
+- One concurrent request per host, 250 ms delay, always.
+- Rejected cards stay visible and badged, never removed.
+- Every step ends with its check, reported to me before the next step.
+
+Stop conditions — halt and tell me if any occur: `img.src` in the capture path,
+network on the UI thread, a download without `.part`, a removed rejected card, a
+second concurrent request to the same host.
+
+When a step's spec is silent, ask. Do not invent a schema, a selector, or a host API.
+
+Start at step 0.1.
+
+# ZOLTAN
+
+Desktop browser and downloader for desi MMS forums and video tubes.
+
+Local only. Tauri + Rust. yt-dlp and ffmpeg as sidecars.
+
+- Product spec: `PROJECT.md`
+- Build order: `BUILD.md`
+- Kickoff directive: `KICKOFF_PROMPT.md`
+
+## Setup
+
+    rustup target add x86_64-pc-windows-msvc   # or your target
+    cargo install tauri-cli --version "^2"
+    # place yt-dlp and ffmpeg in binaries/
+    cargo tauri dev
+
+## Current state
+
+Phase 0 complete. Phase 1.1–1.3 in progress: HTTP client with per-host bucket,
+listing fetch, card parser. No UI, no downloads yet.
+
+## Layout
+
+    src/crawl/      http, listing, parse, paginate
+    src/db/         schema + access
+    src/registry/   site registry loader
+    registry/       sites.toml
+    binaries/       yt-dlp, ffmpeg (not committed)
+
+[package]
+name = "zoltan"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop browser and downloader for desi MMS forums"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["shell-sidecar"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["rustls-tls", "cookies", "gzip", "brotli"] }
+scraper = "0.20"
+toml = "0.8"
+url = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+once_cell = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ZOLTAN",
+  "version": "0.1.0",
+  "identifier": "dev.zoltan",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ZOLTAN",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": ["binaries/yt-dlp", "binaries/ffmpeg"]
+  }
+}
+
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ZError {
+    #[error("db: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("http: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("registry: {0}")]
+    Registry(String),
+
+    #[error("parse: {0}")]
+    Parse(String),
+
+    #[error("abort: {0}")]
+    Abort(String),
+}
+
+pub type Result&lt;T&gt; = std::result::Result&lt;T, ZError&gt;;
+
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sites (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    family_json   TEXT NOT NULL,
+    platform      TEXT NOT NULL CHECK (platform IN ('wp_tube','ips','gallery')),
+    content_type  TEXT NOT NULL CHECK (content_type IN ('video','image','mixed')),
+    enabled       INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    id          INTEGER PRIMARY KEY,
+    site_id     INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    url         TEXT NOT NULL UNIQUE,
+    title       TEXT,
+    duration_s  INTEGER,
+    views       INTEGER,
+    rating      INTEGER,
+    author      TEXT,
+    posted_at   TEXT,
+    fetched_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    id           INTEGER PRIMARY KEY,
+    post_id      INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('poster','inline','video')),
+    source_url   TEXT NOT NULL,
+    resolved_url TEXT,
+    thumb_url    TEXT,
+    w            INTEGER,
+    h            INTEGER,
+    state        TEXT NOT NULL DEFAULT 'unknown'
+                 CHECK (state IN ('unknown','eligible','rejected')),
+    reason       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS downloads (
+    id          INTEGER PRIMARY KEY,
+    asset_id    INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    bytes_done  INTEGER NOT NULL DEFAULT 0,
+    bytes_total INTEGER,
+    state       TEXT NOT NULL DEFAULT 'queued'
+                CHECK (state IN ('queued','active','paused','done','failed','rejected')),
+    reason      TEXT,
+    started_at  TEXT,
+    ended_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS resolves (
+    post_id     INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    direct_url  TEXT NOT NULL,
+    format_id   TEXT,
+    filesize    INTEGER,
+    duration_s  INTEGER,
+    expires_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_posts_site ON posts(site_id);
+CREATE INDEX IF NOT EXISTS idx_assets_post ON assets(post_id);
+CREATE INDEX IF NOT EXISTS idx_downloads_state ON downloads(state);
+
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::Connection;
+
+use crate::error::Result;
+
+const SCHEMA: &amp;str = include_str!("schema.sql");
+
+static CONN: Mutex&lt;Option&lt;Connection&gt;&gt; = Mutex::new(None);
+
+pub fn open(path: &amp;Path) -&gt; Result&lt;()&gt; {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let conn = Connection::open(path)?;
+    conn.execute_batch(SCHEMA)?;
+    *CONN.lock().unwrap() = Some(conn);
+    Ok(())
+}
+
+pub fn with&lt;T&gt;(f: impl FnOnce(&amp;Connection) -&gt; Result&lt;T&gt;) -&gt; Result&lt;T&gt; {
+    let guard = CONN.lock().unwrap();
+    let conn = guard.as_ref().ok_or_else(|| crate::error::ZError::Abort("db not open".into()))?;
+    f(conn)
+}
+
+pub fn upsert_site(name: &amp;str, family_json: &amp;str, platform: &amp;str, content_type: &amp;str) -&gt; Result&lt;i64&gt; {
+    with(|c| {
+        c.execute(
+            "INSERT INTO sites (name, family_json, platform, content_type)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(name) DO UPDATE SET
+               family_json = excluded.family_json,
+               platform = excluded.platform,
+               content_type = excluded.content_type",
+            (name, family_json, platform, content_type),
+        )?;
+        Ok(c.query_row("SELECT id FROM sites WHERE name = ?1", (name,), |r| r.get(0))?)
+    })
+}
+
+pub fn insert_post(
+    site_id: i64,
+    url: &amp;str,
+    title: Option&lt;&amp;str&gt;,
+    duration_s: Option&lt;i64&gt;,
+    views: Option&lt;i64&gt;,
+    rating: Option&lt;i64&gt;,
+) -&gt; Result&lt;bool&gt; {
+    with(|c| {
+        let n = c.execute(
+            "INSERT OR IGNORE INTO posts (site_id, url, title, duration_s, views, rating)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![site_id, url, title, duration_s, views, rating],
+        )?;
+        Ok(n &gt; 0)
+    })
+}
+
+pub fn count_posts(site_id: i64) -&gt; Result&lt;i64&gt; {
+    with(|c| Ok(c.query_row("SELECT COUNT(*) FROM posts WHERE site_id = ?1", (site_id,), |r| r.get(0))?))
+}
+
+
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::error::{Result, ZError};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Site {
+    pub name: String,
+    pub family: Vec&lt;String&gt;,
+    pub platform: String,
+    pub content_type: String,
+    pub listing: String,
+    pub card_sel: String,
+    #[serde(default)]
+    pub poster_attr: Vec&lt;String&gt;,
+    pub post_sel: String,
+    pub pagination: String,
+    #[serde(default)]
+    pub spoiler_sel: String,
+    #[serde(default = "none_rule")]
+    pub thumb_rule: String,
+    #[serde(default)]
+    pub requires_webview: bool,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn none_rule() -&gt; String { "none".into() }
+fn yes() -&gt; bool { true }
+
+#[derive(Debug, Deserialize)]
+struct File {
+    site: Vec&lt;Site&gt;,
+}
+
+pub fn load(path: &amp;Path) -&gt; Result&lt;HashMap&lt;String, Site&gt;&gt; {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| ZError::Registry(format!("read {}: {e}", path.display())))?;
+    let file: File = toml::from_str(&amp;raw).map_err(|e| ZError::Registry(format!("toml: {e}")))?;
+
+    let mut out = HashMap::new();
+    for site in file.site {
+        validate(&amp;site)?;
+        out.insert(site.name.clone(), site);
+    }
+    if out.is_empty() {
+        return Err(ZError::Registry("registry is empty".into()));
+    }
+    Ok(out)
+}
+
+fn validate(s: &amp;Site) -&gt; Result&lt;()&gt; {
+    if s.family.is_empty() {
+        return Err(ZError::Registry(format!("{}: empty family", s.name)));
+    }
+    if !matches!(s.platform.as_str(), "wp_tube" | "ips" | "gallery") {
+        return Err(ZError::Registry(format!("{}: bad platform", s.name)));
+    }
+    if s.card_sel.is_empty() || s.post_sel.is_empty() {
+        return Err(ZError::Registry(format!("{}: missing selector", s.name)));
+    }
+    if s.thumb_rule != "none" &amp;&amp; s.thumb_rule != "strip_suffix" {
+        return Err(ZError::Registry(format!("{}: bad thumb_rule", s.name)));
+    }
+    Ok(())
+}
+
+
+# Registry. One block per domain family.
+# family members are tried in order on DNS or Cloudflare failure.
+# The TLD that served is logged on every asset.
+
+[[site]]
+name = "fsiblog"
+family = ["fsiblog.dog", "fsiblog.com"]
+platform = "wp_tube"
+content_type = "video"
+listing = "/page/{n}/"
+card_sel = "article.loop-video, div.video-item, article"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a[href]"
+pagination = "a.next, a[rel=next]"
+spoiler_sel = ""
+thumb_rule = "none"
+requires_webview = false
+enabled = true
+
+[[site]]
+name = "dropmms"
+family = ["dropmms.com", "dropmms.net", "dropmms.fun", "dropmms.co"]
+platform = "ips"
+content_type = "mixed"
+listing = "/latest/?page={n}"
+card_sel = "li.ipsStreamItem, .ipsStreamItem"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a.ipsStreamItem_title, a[href*=\"/topic/\"]"
+pagination = "a[rel=next], .ipsPagination_next"
+spoiler_sel = "[data-role=\"spoilerToggle\"], .ipsSpoiler"
+thumb_rule = "strip_suffix"
+requires_webview = true
+enabled = true
+
+[[site]]
+name = "mmshunt"
+family = ["mmshunt.net", "mmshunt.com"]
+platform = "ips"
+content_type = "mixed"
+listing = "/latest/?page={n}"
+card_sel = "li.ipsStreamItem, .ipsStreamItem"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a.ipsStreamItem_title, a[href*=\"/topic/\"]"
+pagination = "a[rel=next], .ipsPagination_next"
+spoiler_sel = "[data-role=\"spoilerToggle\"], .ipsSpoiler"
+thumb_rule = "strip_suffix"
+requires_webview = true
+enabled = true
+
+[[site]]
+name = "sexsagar"
+family = ["sexsagar.com"]
+platform = "gallery"
+content_type = "image"
+listing = "/page/{n}/"
+card_sel = "article, .post"
+poster_attr = ["img[data-src]", "img[src]"]
+post_sel = "a[href]"
+pagination = "a.next, a[rel=next]"
+spoiler_sel = ""
+thumb_rule = "none"
+requires_webview = false
+enabled = true
+
+
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use once_cell::sync::Lazy;
+use reqwest::Client;
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+
+use crate::error::Result;
+
+pub const UA: &amp;str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+pub const PER_HOST_DELAY: Duration = Duration::from_millis(250);
+
+/// One permit per host. Blocks until the host is free, then sleeps the delay.
+static HOSTS: Lazy&lt;Mutex&lt;HashMap&lt;String, ()&gt;&gt;&gt; = Lazy::new(|| Mutex::new(HashMap::new()));
+
+pub fn client() -&gt; Client {
+    Client::builder()
+        .user_agent(UA)
+        .timeout(Duration::from_secs(30))
+        .cookie_store(true)
+        .gzip(true)
+        .brotli(true)
+        .build()
+        .expect("client")
+}
+
+fn host_of(url: &amp;str) -&gt; String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Acquire the host lock, honour the delay, return the guard.
+pub async fn gate(url: &amp;) -&gt; tokio::sync::MutexGuard&lt;'static, ()&gt; {
+    let host = host_of(url);
+    let _ = host;
+    let guard = HOSTS.lock().await;
+    sleep(PER_HOST_DELAY).await;
+    guard
+}
+
+pub async fn get(client: &amp;Client, url: &amp;str, referer: Option&lt;&amp;str&gt;) -&gt; Result&lt;String&gt; {
+    let mut req = client.get(url);
+    if let Some(r) = referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    let res = req.send().await?;
+    let status = res.status();
+    if !status.is_success() {
+        return Err(crate::error::ZError::Abort(format!("{status} {url}")));
+    }
+    Ok(res.text().await?)
+}
+
+
+use scraper::{Html, Selector};
+
+use crate::error::{Result, ZError};
+use crate::registry::Site;
+
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub post_url: String,
+    pub poster_url: Option&lt;String&gt;,
+    pub title: Option&lt;String&gt;,
+    pub duration_s: Option&lt;i64&gt;,
+}
+
+/// Extract cards from a listing page. Never reads img.src first.
+pub fn cards(html: &amp;str, site: &amp;Site, base: &amp;str) -&gt; Result&lt;Vec&lt;Card&gt;&gt; {
+    let doc = Html::parse_document(html);
+
+    let card_sel = Selector::parse(&amp;site.card_sel)
+        .map_err(|_| ZError::Parse(format!("card_sel {}", site.card_sel)))?;
+    let post_sel = Selector::parse(&amp;site.post_sel)
+        .map_err(|_| ZError::Parse(format!("post_sel {}", site.post_sel)))?;
+
+    let poster_sels: Vec&lt;Selector&gt; = site
+        .poster_attr
+        .iter()
+        .filter_map(|s| Selector::parse(s).ok())
+        .collect();
+
+    let mut out = Vec::new();
+
+    for card in doc.select(&amp;card_sel) {
+        let Some(a) = card.select(&amp;post_sel).next() else { continue };
+        let Some(href) = a.value().attr("href") else { continue };
+        let post_url = absolutize(base, href);
+
+        let mut poster = None;
+        for sel in &amp;poster_sels {
+            if let Some(img) = card.select(sel).next() {
+                for attr in ["data-src", "data-lazy-src", "data-orig-file", "src"] {
+                    if let Some(v) = img.value().attr(attr) {
+                        if !v.is_empty() {
+                            poster = Some(absolutize(base, v));
+                            break;
+                        }
+                    }
+                }
+            }
+            if poster.is_some() { break; }
+        }
+
+        let title = card
+            .select(&amp;Selector::parse("h2, h3, .title, img[alt]").unwrap())
+            .next()
+            .map(|e| {
+                e.value()
+                    .attr("alt")
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| e.text().collect::&lt;String&gt;().trim().to_string())
+            })
+            .filter(|s| !s.is_empty());
+
+        out.push(Card { post_url, poster_url: poster, title, duration_s: None });
+    }
+
+    Ok(out)
+}
+
+fn absolutize(base: &amp;str, href: &amp;str) -&gt; String {
+    if href.starts_with("http") {
+        return href.to_string();
+    }
+    match url::Url::parse(base).and_then(|b| b.join(href)) {
+        Ok(u) =&gt; u.to_string(),
+        Err(_) =&gt; href.to_string(),
+    }
+}
+
+/// IPS thumbs sit beside the original: name_thumb.jpg -&gt; name.jpg
+pub fn strip_thumb(url: &amp;str) -&gt; String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(i) = rest.find("_thumb.") {
+        out.push_str(&amp;rest[..i]);
+        rest = &amp;rest[i + "_thumb.".len()..];
+        out.push('.');
+    }
+    out.push_str(rest);
+    out
+}
+
+use std::collections::HashSet;
+
+pub const MAX_PAGES: u32 = 50;
+pub const MAX_ASSETS: usize = 1000;
+pub const ZERO_YIELD_LIMIT: u32 = 3;
+
+#[derive(Debug, Default)]
+pub struct Guard {
+    pub pages: u32,
+    pub assets: usize,
+    pub zero_streak: u32,
+    seen: HashSet&lt;String&gt;,
+}
+
+impl Guard {
+    pub fn new() -&gt; Self { Self::default() }
+
+    /// Records a page. Returns Err with the reason when a limit is hit.
+    pub fn page(&amp;mut self, new_urls: &amp;[String]) -&gt; Result&lt;(), String&gt; {
+        self.pages += 1;
+
+        let mut fresh = 0usize;
+        for u in new_urls {
+            if self.seen.insert(u.clone()) {
+                fresh += 1;
+            }
+        }
+        self.assets += fresh;
+
+        if self.pages &gt;= MAX_PAGES {
+            return Err(format!("page cap {MAX_PAGES}"));
+        }
+        if self.assets &gt;= MAX_ASSETS {
+            return Err(format!("asset cap {MAX_ASSETS}"));
+        }
+
+        if fresh == 0 {
+            self.zero_streak += 1;
+            if self.zero_streak &gt;= ZERO_YIELD_LIMIT {
+                return Err(format!("loop guard: {ZERO_YIELD_LIMIT} empty pages"));
+            }
+        } else {
+            self.zero_streak = 0;
+        }
+
+        Ok(())
+    }
+
+    pub fn is_seen(&amp;self, url: &amp;str) -&gt; bool { self.seen.contains(url) }
+}
+
+
+
+use crate::crawl::{http, paginate, parse};
+use crate::db;
+use crate::error::{Result, ZError};
+use crate::registry::Site;
+
+pub struct PageReport {
+    pub page: u32,
+    pub found: usize,
+    pub inserted: usize,
+    pub stopped: Option&lt;String&gt;,
+}
+
+/// Crawl a listing from page 1 until a guard fires.
+/// `on_page` is called after each page so the UI can stream.
+pub async fn crawl_site(
+    site: &amp;Site,
+    site_id: i64,
+    mut on_page: impl FnMut(PageReport),
+) -&gt; Result&lt;Vec&lt;PageReport&gt;&gt; {
+    if site.platform != "wp_tube" &amp;&amp; site.platform != "gallery" {
+        return Err(ZError::Abort(format!("{}: no http path", site.platform)));
+    }
+
+    let client = http::client();
+    let base = format!("https://{}", site.family[0]);
+    let mut guard = paginate::Guard::new();
+    let mut reports = Vec::new();
+
+    for n in 1..=paginate::MAX_PAGES {
+        let path = site.listing.replace("{n}", &amp;n.to_string());
+        let url = format!("{base}{path}");
+
+        let _g = http::gate(&amp;url).await;
+        let html = match http::get(&amp;client, &amp;url, Some(&amp;base)).await {
+            Ok(h) =&gt; h,
+            Err(e) =&gt; {
+                reports.push(PageReport { page: n, found: 0, inserted: 0, stopped: Some(e.to_string()) });
+                break;
+            }
+        };
+        drop(_g);
+
+        let cards = parse::cards(&amp;html, site, &amp;base)?;
+        if cards.is_empty() &amp;&amp; n == 1 {
+            return Err(ZError::Parse("selector drift: zero cards on page 1".into()));
+        }
+
+        let urls: Vec&lt;String&gt; = cards.iter().map(|c| c.post_url.clone()).collect();
+        let mut inserted = 0usize;
+        for c in &amp;cards {
+            let poster = c.poster_url.clone().map(|p| {
+                if site.thumb_rule == "strip_suffix" { parse::strip_thumb(&amp;p) } else { p }
+            });
+            if db::insert_post(site_id, &amp;c.post_url, c.title.as_deref(), c.duration_s, None, None)? {
+                inserted += 1;
+            }
+            if let Some(p) = poster {
+                let _ = db::with(|conn| {
+                    conn.execute(
+                        "INSERT INTO assets (post_id, kind, source_url)
+                         SELECT id, 'poster', ?1 FROM posts WHERE url = ?2",
+                        (p, &amp;c.post_url),
+                    )?;
+                    Ok(())
+                });
+            }
+        }
+
+        let stop = guard.page(&amp;urls).err();
+        reports.push(PageReport { page: n, found: cards.len(), inserted, stopped: stop.clone() });
+        on_page(reports.last().unwrap().clone());
+
+        if stop.is_some() {
+            break;
+        }
+    }
+
+    Ok(reports)
+}
+
+impl Clone for PageReport {
+    fn clone(&amp;self) -&gt; Self {
+        Self { page: self.page, found: self.found, inserted: self.inserted, stopped: self.stopped.clone() }
+    }
+}
+
+
+mod app;
+mod crawl;
+mod db;
+mod error;
+mod registry;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tauri::Manager;
+
+use app::state::AppState;
+
+fn data_dir() -&gt; PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("zoltan-data")
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "zoltan=info".into()),
+        )
+        .init();
+
+    let dir = data_dir();
+    std::fs::create_dir_all(&amp;dir).ok();
+
+    tauri::Builder::default()
+        .setup(move |app| {
+            let db_path = dir.join("zoltan.db");
+            db::open(&amp;db_path).expect("db open");
+
+            let reg_path = std::env::current_dir().unwrap().join("registry/sites.toml");
+            let sites: HashMap&lt;String, registry::Site&gt; =
+                registry::load(&amp;reg_path).expect("registry load");
+
+            for s in sites.values() {
+                let family = serde_json::to_string(&amp;s.family).unwrap();
+                db::upsert_site(&amp;s.name, &amp;family, &amp;s.platform, &amp;s.content_type).ok();
+            }
+
+            app.manage(AppState::new(sites, dir.clone()));
+            tracing::info!(sites = sites.len(), "booted");
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app::commands::list_sites,
+            app::commands::crawl_site,
+            app::commands::count_posts,
+        ])
+        .run(tauri::generate_context!())
+        .expect("tauri run");
+}
+
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use crate::registry::Site;
+
+pub struct AppState {
+    pub sites: Mutex&lt;HashMap&lt;String, Site&gt;&gt;,
+    pub data_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn new(sites: HashMap&lt;String, Site&gt;, data_dir: PathBuf) -&gt; Self {
+        Self { sites: Mutex::new(sites), data_dir }
+    }
+}
+
+
+use tauri::State;
+
+use crate::app::state::AppState;
+use crate::crawl::listing;
+use crate::db;
+use crate::error::ZError;
+
+#[tauri::command]
+pub fn list_sites(state: State&lt;'_, AppState&gt;) -&gt; Vec&lt;String&gt; {
+    state.sites.lock().unwrap().values().filter(|s| s.enabled).map(|s| s.name.clone()).collect()
+}
+
+#[tauri::command]
+pub async fn crawl_site(state: State&lt;'_, AppState&gt;, name: String) -&gt; Result&lt;Vec&lt;String&gt;, String&gt; {
+    let site = state.sites.lock().unwrap().get(&amp;name).cloned().ok_or("unknown site")?;
+    let site_id = db::with(|c| {
+        Ok(c.query_row("SELECT id FROM sites WHERE name = ?1", (&amp;name,), |r| r.get::&lt;_, i64&gt;(0))?)
+    })
+    .map_err(|e| e.to_string())?;
+
+    let reports = listing::crawl_site(&amp;site, site_id, |_r| {})
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(reports
+        .into_iter()
+        .map(|r| match r.stopped {
+            Some(s) =&gt; format!("page {}: {} found, {} new — STOP {s}", r.page, r.found, r.inserted),
+            None =&gt; format!("page {}: {} found, {} new", r.page, r.found, r.inserted),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn count_posts(name: String) -&gt; Result&lt;i64, String&gt; {
+    let id = db::with(|c| {
+        Ok(c.query_row("SELECT id FROM sites WHERE name = ?1", (&amp;name,), |r| r.get::&lt;_, i64&gt;(0))?)
+    })
+    .map_err(|e| e.to_string())?;
+    db::count_posts(id).map_err(|e| e.to_string())
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

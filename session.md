@@ -61,7 +61,7 @@ Last updated: 2026-12-17
   - `resolve_post(post_id, force)` -> fetches and parses the post page, finds the embed, runs
     yt-dlp `--dump-json` off-thread unless the embed is a direct `.mp4`, caches detail and result
     in memory. Second open returns `cache_hit: true` with no network. `force` drops both caches
-    and resolves again. Errors map to `extractor outdated` / `blocked by Cloudflare`.
+    and resolves again. Errors map to `extractor outdated` / `unsupported host` / `blocked by Cloudflare`.
   - `get_image(url, post_id)` -> inline image bytes through the paced client with the post as
     referer, filter rules applied, returned as a blob. No hotlinking.
   - `start_download(post_id, url, format_id, filesize, duration, title)` -> space preflight
@@ -210,7 +210,7 @@ Last updated: 2026-12-17
   `check_yt_dlp_update`, `update_yt_dlp`; `sidecar_status` now returns `yt_latest`,
   `yt_outdated`, `yt_checked`, `yt_check_error`. UI: Sidecars panel shows update available /
   current / check error, with Update yt-dlp and Check update buttons; an
-  `extractor outdated` resolve error also shows an Update yt-dlp button.
+  `extractor outdated` resolve error also shows an Update yt-dlp button; `unsupported host` does not.
 - **8.4 Family fallback, served TLD logged.** `crawl/listing.rs`: `looks_like_challenge`
   uses the same Cloudflare markers as capture.js. `fetch_page` and `fetch_next_page` treat
   DNS/HTTP/Cloudflare failures as a member failure and try family members in order (next
@@ -243,7 +243,7 @@ Last updated: 2026-12-17
   listing (MissingNext), loop guard or MaxAssets; kept on cancel and MaxPages. New command
   `crawl_resume_info`; Browse crawl bar shows `Resume: site page N`.
 - **9.2 Failure reason taxonomy.** `normalize_reason` maps raw errors to `blocked by
-  Cloudflare`, `extractor outdated`, `insufficient space`, `expired`, `truncated`.
+  Cloudflare`, `extractor outdated`, `unsupported host`, `insufficient space`, `expired`, `truncated`.
   Used by resolve errors and by yt-dlp and gallery download failures (stored in
   `downloads.reason`). UI `failureHint` adds one hint line per failure name on the
   Downloads pane and the Post error box.
@@ -324,7 +324,7 @@ Last updated: 2026-12-17
   panes: code builds, JavaScript syntax checked with Node (`node --check src/ui/main.js`), but
   the window was not opened or viewed. Not verified visually.
 - Phase 3 live check: still no live doodstream post found. The fsiblog post tested embeds
-  `streamfile.net`, which bundled yt-dlp rejects as "Unsupported URL".
+  `streamfile.net`, which bundled yt-dlp rejects as "Unsupported URL" (now reported as `unsupported host`, not `extractor outdated`).
 - Phase 5 check (both formats play, nothing written to the download dir): `<video>` uses the
   resolver direct URL and never calls the download path; not viewed in the app window.
 
@@ -420,3 +420,31 @@ Last updated: 2026-12-17
 - Background shells with `&` hang the command tool. Use `process {action:"start"}` and poll logs.
 - Tests take 1-4 minutes (linking is slow). Build after UI asset changes takes about 1-2 minutes.
 - `Read.txt` stays modified and uncommitted on purpose.
+
+## Track B update (2026-12-17)
+
+- Implemented Track B network interception for unsupported/embed hosts.
+  `src/app/capture_cmds.rs` creates a hidden persistent-profile webview, injects
+  `src/capture/intercept.js`, and polls `window.__zoltanVideoUrls` for `.m3u8` or
+  `.mp4` URLs.
+- `src/app/media.rs` invokes Track B after yt-dlp failures. The matcher now catches
+  normalized `unsupported host` / `extractor outdated` plus raw strings containing
+  `unsupported`, `Extractor`, or `outdated`.
+- Fixed the Tauri `State<AppState>` move compile issue by cloning `app` at the
+  interceptor call.
+- `src/capture/intercept.js` now captures fetch, XHR, media `src`, DOM video/source
+  elements, and inline script URLs. It also waits 2 seconds and attempts to click
+  common play controls or call `play()` on a selected video element.
+- Added an explicit error log in the Track B branch:
+  `tracing::error!(url = %url, error = %e, "Track B triggered because yt-dlp failed with this error")`.
+  This logs the exact yt-dlp error in the terminal.
+- Registered `capture_cmds::intercept_video_url` in `src/lib.rs`.
+- The UI text `Direct .mp4 skips yt-dlp` in `src/ui/main.js` is a static Resolve info
+  label, not a truncated runtime error. It should not be interpreted as the Track B
+  failure value.
+- `https://lplaygo.com/e/vqjxtszlvwfu` was reported as a failed Track B case. No live
+  lplaygo capture or yt-dlp run has been completed; the exact terminal error must be
+  obtained from the new logging before changing extractor behavior further.
+- Verification: `cargo test --lib` passes with 97 tests passed, 0 failed, 3 ignored.
+  The media test filter passes with 4 tests passed. No live app window or live
+  lplaygo capture was run.
